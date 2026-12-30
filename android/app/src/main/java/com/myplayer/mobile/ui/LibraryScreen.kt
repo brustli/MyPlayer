@@ -1,6 +1,7 @@
 package com.myplayer.mobile.ui
 
 import android.graphics.Bitmap
+import android.view.LayoutInflater
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -36,11 +37,11 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
@@ -85,6 +86,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -96,6 +100,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.ImageLoader
 import coil.compose.AsyncImage
+import com.myplayer.mobile.R
 import com.myplayer.mobile.data.ActiveRoute
 import com.myplayer.mobile.data.AppPreferences
 import com.myplayer.mobile.data.LayoutMode
@@ -146,6 +151,7 @@ fun LibraryScreen(
     playlist: List<String>,
     favRevision: Int,
     resumeRevision: Int,
+    privacyRevision: Int,
     onRefresh: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenPair: () -> Unit,
@@ -160,9 +166,30 @@ fun LibraryScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    val privacyMode = remember(privacyRevision) { prefs.privacyMode }
+    val privacyBlurLevel = remember(privacyRevision) { prefs.privacyBlurLevel }
+    val privacyBlurTitle = remember(privacyRevision) { prefs.privacyBlurTitle }
+
+    // Per-card hold-to-peek state (only the currently held card unblurs; released -> instant re-blur!)
+    var peekingVideoId by remember { mutableStateOf<String?>(null) }
+    var peekingQueueId by remember { mutableStateOf<String?>(null) }
+
+    // Force-reblur immediately whenever the app goes to background
+    DisposableEffect(context) {
+        val owner = context as? LifecycleOwner
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                peekingVideoId = null
+                peekingQueueId = null
+            }
+        }
+        owner?.lifecycle?.addObserver(obs)
+        onDispose { owner?.lifecycle?.removeObserver(obs) }
+    }
+
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
-    var filterMode by remember { mutableStateOf("all") } // all | favorite | candidate
+    var filterMode by remember { mutableStateOf("all") }
     var selectedSourceId by remember { mutableStateOf("") }
     var selectedFolder by remember { mutableStateOf("") }
     var selectedTagId by remember { mutableStateOf("") }
@@ -268,7 +295,6 @@ fun LibraryScreen(
                         inlinePlaying = true
                     }
                     .onFailure {
-                        // Fallback to direct stream
                         inlinePlayer.setMediaItem(MediaItem.fromUri(client.directStreamUrl(route.baseUrl, video.id)))
                         inlinePlayer.prepare()
                         if (startSec > 0) inlinePlayer.seekTo((startSec * 1000).toLong())
@@ -306,7 +332,6 @@ fun LibraryScreen(
         }
     }
 
-    // Track inline playback position every 300ms
     LaunchedEffect(inlineVideoId, inlinePlaying) {
         while (inlineVideoId != null && inlinePlaying) {
             val pos = inlinePlayer.currentPosition / 1000.0
@@ -315,7 +340,6 @@ fun LibraryScreen(
         }
     }
 
-    // Stop inline playback automatically if active Large Card scrolls off screen
     LaunchedEffect(largeListState, inlineVideoId, layoutMode) {
         if (layoutMode != LayoutMode.LARGE || inlineVideoId == null) return@LaunchedEffect
         snapshotFlow { largeListState.layoutInfo.visibleItemsInfo.map { it.key } }
@@ -372,12 +396,12 @@ fun LibraryScreen(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 Text("MyPlayer", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 val (badgeColor, badgeText) = when {
-                    probing -> AccentCyan to "探测中..."
+                    probing -> AccentCyan to "探测中"
                     activeRoute == null -> AccentRed to "离线"
                     activeRoute.kind == RouteKind.LAN -> AccentGreen to "局域网 ${activeRoute.latencyMs}ms"
                     else -> AccentCyan to "Tailscale ${activeRoute.latencyMs}ms"
@@ -394,6 +418,22 @@ fun LibraryScreen(
                 ) {
                     Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(badgeColor))
                     Text(badgeText, color = TextPrimary, fontSize = 12.sp)
+                }
+                if (privacyMode) {
+                    // Subtle indicator jumping to Settings (never 1-tap toggle off to avoid accidental reveal!)
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(AccentAmber.copy(alpha = 0.16f))
+                            .border(1.dp, AccentAmber.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                            .clickable { stopInlinePlayback(); onOpenSettings() }
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(Icons.Default.VisibilityOff, contentDescription = "隐私模式已开启", tint = AccentAmber, modifier = Modifier.size(13.dp))
+                        Text("隐私", color = AccentAmber, fontSize = 12.sp)
+                    }
                 }
             }
 
@@ -483,13 +523,18 @@ fun LibraryScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("显示 ${filtered.size} / ${videos.size} 部", color = TextMuted, fontSize = 12.sp)
+            Text(
+                if (privacyMode) "显示 ${filtered.size} 部（按住卡片可临时看清）" else "显示 ${filtered.size} / ${videos.size} 部",
+                color = TextMuted,
+                fontSize = 12.sp
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SmallChip("${sortOption.label} ▾", false) { showSortSheet = true }
                 SmallChip(layoutMode.label, layoutMode == LayoutMode.LARGE) {
                     stopInlinePlayback()
                     scrubVideoId = null
                     scrubBitmap = null
+                    peekingVideoId = null
                     layoutMode = layoutMode.next()
                     prefs.layoutMode = layoutMode
                 }
@@ -545,26 +590,28 @@ fun LibraryScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(filtered, key = { it.id }) { video ->
-                        val isFav = prefs.isFavorite(video)
-                        val resumeSec = resumeMap[video.id] ?: 0.0
-                        val inQueue = playlist.contains(video.id)
-                        val isInline = inlineVideoId == video.id
-                        val isScrub = scrubVideoId == video.id
-
+                        val isPeeking = peekingVideoId == video.id
                         LargeVideoCard(
                             video = video,
                             coverUrl = activeRoute?.let { client.coverUrl(it.baseUrl, video) },
                             imageLoader = imageLoader,
-                            isFavorite = isFav,
-                            inQueue = inQueue,
-                            resumeSec = resumeSec,
+                            isFavorite = prefs.isFavorite(video),
+                            inQueue = playlist.contains(video.id),
+                            resumeSec = resumeMap[video.id] ?: 0.0,
                             defaultInlineMuted = prefs.defaultInlineMuted,
-                            isInlineActive = isInline,
+                            privacyMode = privacyMode,
+                            privacyBlurLevel = privacyBlurLevel,
+                            privacyBlurTitle = privacyBlurTitle,
+                            isPeeking = isPeeking,
+                            onPeekingChange = { active ->
+                                peekingVideoId = if (active) video.id else if (peekingVideoId == video.id) null else peekingVideoId
+                            },
+                            isInlineActive = inlineVideoId == video.id,
                             inlinePlaying = inlinePlaying,
                             inlineMuted = inlineMuted,
                             inlinePositionSec = inlinePositionSec,
                             inlinePlayer = inlinePlayer,
-                            isScrubActive = isScrub,
+                            isScrubActive = scrubVideoId == video.id,
                             scrubBitmap = scrubBitmap,
                             scrubLoading = scrubLoading,
                             scrubFrame = scrubFrame,
@@ -613,6 +660,13 @@ fun LibraryScreen(
                             isFavorite = prefs.isFavorite(video),
                             inQueue = playlist.contains(video.id),
                             resumeSec = resumeMap[video.id] ?: 0.0,
+                            privacyMode = privacyMode,
+                            privacyBlurLevel = privacyBlurLevel,
+                            privacyBlurTitle = privacyBlurTitle,
+                            isPeeking = peekingVideoId == video.id,
+                            onPeekingChange = { active ->
+                                peekingVideoId = if (active) video.id else if (peekingVideoId == video.id) null else peekingVideoId
+                            },
                             isScrubActive = scrubVideoId == video.id,
                             scrubBitmap = scrubBitmap,
                             scrubLoading = scrubLoading,
@@ -640,6 +694,13 @@ fun LibraryScreen(
                             isFavorite = prefs.isFavorite(video),
                             inQueue = playlist.contains(video.id),
                             resumeSec = resumeMap[video.id] ?: 0.0,
+                            privacyMode = privacyMode,
+                            privacyBlurLevel = privacyBlurLevel,
+                            privacyBlurTitle = privacyBlurTitle,
+                            isPeeking = peekingVideoId == video.id,
+                            onPeekingChange = { active ->
+                                peekingVideoId = if (active) video.id else if (peekingVideoId == video.id) null else peekingVideoId
+                            },
                             onClick = { onOpenPlayer(PlayerLaunchRequest(video.id)) },
                             onOpenMenu = { menuVideo = video }
                         )
@@ -710,14 +771,26 @@ fun LibraryScreen(
         }
     }
 
-    // Card Action Sheet (⋮ / Long-press)
+    // Card Action Sheet (⋮ / Long-press when privacy off)
     menuVideo?.let { target ->
         val isFav = prefs.isFavorite(target)
         val resumeSec = resumeMap[target.id] ?: 0.0
         val inQ = playlist.contains(target.id)
+        var peekingMenuTitle by remember(target.id) { mutableStateOf(false) }
+        val blurMenuTitle = privacyMode && privacyBlurTitle && !peekingMenuTitle
         ModalBottomSheet(onDismissRequest = { menuVideo = null }, containerColor = CardDark) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(target.name, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    target.name,
+                    color = privacyTitleColor(TextPrimary, blurMenuTitle),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .privacyHoldToPeek(privacyMode && privacyBlurTitle, target.id) { peekingMenuTitle = it }
+                        .privacyTitleBlur(blurMenuTitle, privacyBlurLevel)
+                )
                 Text(
                     "${target.resBadge.ifBlank { target.ext.uppercase() }} · ${formatFileSize(target.size)} · ${"%.2f".format(target.bitrateMbps)} Mbps · ${target.sourceName}",
                     color = TextMuted,
@@ -759,7 +832,7 @@ fun LibraryScreen(
     // Play Queue Sheet
     if (showPlaylistSheet) {
         val byId = remember(videos) { videos.associateBy { it.id } }
-        ModalBottomSheet(onDismissRequest = { showPlaylistSheet = false }, containerColor = CardDark) {
+        ModalBottomSheet(onDismissRequest = { showPlaylistSheet = false; peekingQueueId = null }, containerColor = CardDark) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("当前播放列表 (${playlist.size})", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
@@ -773,16 +846,20 @@ fun LibraryScreen(
                     }
                 }
                 if (playlist.isEmpty()) {
-                    Text("播放列表为空，点击首页视频卡片的 ⋮ 或长按卡片即可添加", color = TextMuted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 20.dp))
+                    Text("播放列表为空，点击首页视频卡片的 ⋮ 即可添加", color = TextMuted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 20.dp))
                 } else {
                     LazyColumn(modifier = Modifier.height(320.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(playlist, key = { it }) { id ->
                             val item = byId[id] ?: return@items
+                            val blurRowTitle = privacyMode && privacyBlurTitle && peekingQueueId != id
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(ChipBg)
+                                    .privacyHoldToPeek(privacyMode && privacyBlurTitle, "q-$id") { active ->
+                                        peekingQueueId = if (active) id else if (peekingQueueId == id) null else peekingQueueId
+                                    }
                                     .clickable {
                                         showPlaylistSheet = false
                                         stopInlinePlayback()
@@ -792,7 +869,14 @@ fun LibraryScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(item.name, color = TextPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        item.name,
+                                        color = privacyTitleColor(TextPrimary, blurRowTitle),
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.privacyTitleBlur(blurRowTitle, privacyBlurLevel)
+                                    )
                                     Text("${formatDuration(item.duration)} · ${formatFileSize(item.size)}", color = TextMuted, fontSize = 12.sp)
                                 }
                                 IconButton(onClick = { onRemoveFromPlaylist(id) }) {
@@ -819,6 +903,11 @@ private fun LargeVideoCard(
     inQueue: Boolean,
     resumeSec: Double,
     defaultInlineMuted: Boolean,
+    privacyMode: Boolean,
+    privacyBlurLevel: Int,
+    privacyBlurTitle: Boolean,
+    isPeeking: Boolean,
+    onPeekingChange: (Boolean) -> Unit,
     isInlineActive: Boolean,
     inlinePlaying: Boolean,
     inlineMuted: Boolean,
@@ -840,14 +929,20 @@ private fun LargeVideoCard(
     onPlayFromScrubFull: (Double) -> Unit
 ) {
     val pct = if (resumeSec > 5.0 && video.duration > 1.0) (resumeSec / video.duration).toFloat().coerceIn(0f, 1f) else 0f
+    val mediaBlurred = privacyMode && !isPeeking
+    val titleBlurred = privacyMode && privacyBlurTitle && !isPeeking
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(CardDark)
-            .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
-            .combinedClickable(onClick = onOpenFull, onLongClick = onOpenMenu)
+            .border(1.dp, if (isPeeking) AccentCyan else CardBorder, RoundedCornerShape(16.dp))
+            .privacyHoldToPeek(enabled = privacyMode && !isScrubActive, key = video.id, onPeekingChange = onPeekingChange)
+            .combinedClickable(
+                onClick = onOpenFull,
+                onLongClick = if (privacyMode) null else onOpenMenu
+            )
     ) {
         Box(modifier = Modifier.fillMaxWidth().height(205.dp).background(Color.Black)) {
             when {
@@ -858,6 +953,8 @@ private fun LargeVideoCard(
                         loading = scrubLoading,
                         frameIndex = scrubFrame,
                         showPlayButtons = true,
+                        privacyMode = privacyMode,
+                        privacyBlurLevel = privacyBlurLevel,
                         onFrameChange = onScrubFrameChange,
                         onClose = onToggleScrub,
                         onPlayInline = onPlayFromScrubInline,
@@ -868,15 +965,21 @@ private fun LargeVideoCard(
                 isInlineActive -> {
                     AndroidView(
                         factory = { ctx ->
-                            PlayerView(ctx).apply {
+                            (LayoutInflater.from(ctx).inflate(R.layout.player_texture_view, null) as PlayerView).apply {
                                 useController = false
                                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                                 player = inlinePlayer
+                                applyVideoBlurEffect(this, mediaBlurred, privacyBlurLevel)
                             }
                         },
-                        update = { it.player = inlinePlayer },
+                        update = { pv ->
+                            pv.player = inlinePlayer
+                            applyVideoBlurEffect(pv, mediaBlurred, privacyBlurLevel)
+                        },
                         modifier = Modifier.fillMaxSize().clickable { onStartInline() }
                     )
+                    PrivacyMediaVeil(mediaBlurred, privacyBlurLevel)
+
                     // Top inline status & stop
                     Row(
                         modifier = Modifier
@@ -977,9 +1080,11 @@ private fun LargeVideoCard(
                             imageLoader = imageLoader,
                             contentDescription = video.name,
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier.fillMaxSize().privacyMediaBlur(mediaBlurred, privacyBlurLevel)
                         )
                     }
+                    PrivacyMediaVeil(mediaBlurred, privacyBlurLevel)
+
                     Row(
                         modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -990,7 +1095,7 @@ private fun LargeVideoCard(
                     }
                     BadgePill(formatDuration(video.duration), Color.White, modifier = Modifier.align(Alignment.TopEnd).padding(8.dp))
 
-                    // Bottom triggers: Inline Play (muted/unmuted hint) + Scrub
+                    // Bottom triggers: Inline Play + Scrub
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1046,7 +1151,15 @@ private fun LargeVideoCard(
             verticalAlignment = Alignment.Top
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(video.name, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    video.name,
+                    color = privacyTitleColor(TextPrimary, titleBlurred),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.privacyTitleBlur(titleBlurred, privacyBlurLevel)
+                )
                 Spacer(Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -1073,6 +1186,11 @@ private fun GridVideoCard(
     isFavorite: Boolean,
     inQueue: Boolean,
     resumeSec: Double,
+    privacyMode: Boolean,
+    privacyBlurLevel: Int,
+    privacyBlurTitle: Boolean,
+    isPeeking: Boolean,
+    onPeekingChange: (Boolean) -> Unit,
     isScrubActive: Boolean,
     scrubBitmap: Bitmap?,
     scrubLoading: Boolean,
@@ -1083,23 +1201,32 @@ private fun GridVideoCard(
     onScrubFrameChange: (Int) -> Unit
 ) {
     val pct = if (resumeSec > 5.0 && video.duration > 1.0) (resumeSec / video.duration).toFloat().coerceIn(0f, 1f) else 0f
+    val mediaBlurred = privacyMode && !isPeeking
+    val titleBlurred = privacyMode && privacyBlurTitle && !isPeeking
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(CardDark)
-            .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
-            .combinedClickable(onClick = onClick, onLongClick = onOpenMenu)
+            .border(1.dp, if (isPeeking) AccentCyan else CardBorder, RoundedCornerShape(12.dp))
+            .privacyHoldToPeek(enabled = privacyMode && !isScrubActive, key = video.id, onPeekingChange = onPeekingChange)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = if (privacyMode) null else onOpenMenu
+            )
     ) {
         Box(modifier = Modifier.fillMaxWidth().height(112.dp).background(Color.Black)) {
             if (isScrubActive) {
-                // 2-column grid mode: scrub-only (NO "play from here" button per user preference)
+                // 2-column grid mode: scrub-only (NO "play from here" button)
                 SpriteScrubOverlay(
                     video = video,
                     bitmap = scrubBitmap,
                     loading = scrubLoading,
                     frameIndex = scrubFrame,
                     showPlayButtons = false,
+                    privacyMode = privacyMode,
+                    privacyBlurLevel = privacyBlurLevel,
                     onFrameChange = onScrubFrameChange,
                     onClose = onToggleScrub,
                     onPlayInline = {},
@@ -1112,9 +1239,11 @@ private fun GridVideoCard(
                         imageLoader = imageLoader,
                         contentDescription = video.name,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize().privacyMediaBlur(mediaBlurred, privacyBlurLevel)
                     )
                 }
+                PrivacyMediaVeil(mediaBlurred, privacyBlurLevel)
+
                 Row(modifier = Modifier.align(Alignment.TopStart).padding(5.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (video.resBadge.isNotBlank()) BadgePill(video.resBadge, AccentCyan)
                     if (inQueue) BadgePill("队列", AccentCyan)
@@ -1143,12 +1272,12 @@ private fun GridVideoCard(
             Row(verticalAlignment = Alignment.Top) {
                 Text(
                     video.name,
-                    color = TextPrimary,
+                    color = privacyTitleColor(TextPrimary, titleBlurred),
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).privacyTitleBlur(titleBlurred, privacyBlurLevel)
                 )
                 Icon(
                     Icons.Default.MoreVert,
@@ -1182,25 +1311,44 @@ private fun CompactVideoRow(
     isFavorite: Boolean,
     inQueue: Boolean,
     resumeSec: Double,
+    privacyMode: Boolean,
+    privacyBlurLevel: Int,
+    privacyBlurTitle: Boolean,
+    isPeeking: Boolean,
+    onPeekingChange: (Boolean) -> Unit,
     onClick: () -> Unit,
     onOpenMenu: () -> Unit
 ) {
     val pct = if (resumeSec > 5.0 && video.duration > 1.0) (resumeSec / video.duration).toFloat().coerceIn(0f, 1f) else 0f
+    val mediaBlurred = privacyMode && !isPeeking
+    val titleBlurred = privacyMode && privacyBlurTitle && !isPeeking
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(CardDark)
-            .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
-            .combinedClickable(onClick = onClick, onLongClick = onOpenMenu)
+            .border(1.dp, if (isPeeking) AccentCyan else CardBorder, RoundedCornerShape(12.dp))
+            .privacyHoldToPeek(enabled = privacyMode, key = video.id, onPeekingChange = onPeekingChange)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = if (privacyMode) null else onOpenMenu
+            )
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Box(modifier = Modifier.width(116.dp).height(66.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black)) {
             if (video.hasCover && coverUrl != null) {
-                AsyncImage(model = coverUrl, imageLoader = imageLoader, contentDescription = video.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                AsyncImage(
+                    model = coverUrl,
+                    imageLoader = imageLoader,
+                    contentDescription = video.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().privacyMediaBlur(mediaBlurred, privacyBlurLevel)
+                )
             }
+            PrivacyMediaVeil(mediaBlurred, privacyBlurLevel)
             BadgePill(formatDuration(video.duration), Color.White, modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp))
             if (pct > 0f) {
                 Box(modifier = Modifier.fillMaxWidth().height(2.5.dp).align(Alignment.BottomCenter).background(Color.White.copy(alpha = 0.2f))) {
@@ -1209,7 +1357,14 @@ private fun CompactVideoRow(
             }
         }
         Column(modifier = Modifier.weight(1f)) {
-            Text(video.name, color = TextPrimary, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                video.name,
+                color = privacyTitleColor(TextPrimary, titleBlurred),
+                fontSize = 13.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.privacyTitleBlur(titleBlurred, privacyBlurLevel)
+            )
             Spacer(Modifier.height(4.dp))
             Text(
                 buildString {
@@ -1234,6 +1389,8 @@ private fun SpriteScrubOverlay(
     loading: Boolean,
     frameIndex: Int,
     showPlayButtons: Boolean,
+    privacyMode: Boolean,
+    privacyBlurLevel: Int,
     onFrameChange: (Int) -> Unit,
     onClose: () -> Unit,
     onPlayInline: (Double) -> Unit,
@@ -1241,13 +1398,20 @@ private fun SpriteScrubOverlay(
 ) {
     val targetSec = ((frameIndex.toDouble() / 11.0) * (video.duration - 0.5).coerceAtLeast(0.0)).coerceAtLeast(0.0)
     val imageBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
+    // While privacyMode is ON, scrubbing is clear ONLY while actively dragging/holding; releasing re-blurs immediately!
+    var activelyScrubbing by remember(video.id) { mutableStateOf(false) }
+    val scrubBlurred = privacyMode && !activelyScrubbing
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
             .pointerInput(video.id) {
-                detectHorizontalDragGestures { change, _ ->
+                detectHorizontalDragGestures(
+                    onDragStart = { activelyScrubbing = true },
+                    onDragEnd = { activelyScrubbing = false },
+                    onDragCancel = { activelyScrubbing = false }
+                ) { change, _ ->
                     change.consume()
                     val ratio = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
                     onFrameChange((ratio * 11f).roundToInt().coerceIn(0, 11))
@@ -1268,7 +1432,7 @@ private fun SpriteScrubOverlay(
             val tileH = imageBitmap.height / rows
             val col = frameIndex % cols
             val row = frameIndex / cols
-            Canvas(modifier = Modifier.fillMaxSize()) {
+            Canvas(modifier = Modifier.fillMaxSize().privacyMediaBlur(scrubBlurred, privacyBlurLevel)) {
                 drawImage(
                     image = imageBitmap,
                     srcOffset = IntOffset(col * tileW, row * tileH),
@@ -1276,6 +1440,7 @@ private fun SpriteScrubOverlay(
                     dstSize = IntSize(size.width.toInt(), size.height.toInt())
                 )
             }
+            PrivacyMediaVeil(scrubBlurred, privacyBlurLevel)
         } else {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("擦看图生成失败", color = TextMuted, fontSize = 12.sp)
@@ -1323,7 +1488,11 @@ private fun SpriteScrubOverlay(
         ) {
             Slider(
                 value = frameIndex.toFloat(),
-                onValueChange = { onFrameChange(it.roundToInt().coerceIn(0, 11)) },
+                onValueChange = {
+                    activelyScrubbing = true
+                    onFrameChange(it.roundToInt().coerceIn(0, 11))
+                },
+                onValueChangeFinished = { activelyScrubbing = false },
                 valueRange = 0f..11f,
                 steps = 10,
                 modifier = Modifier.height(24.dp),
@@ -1335,7 +1504,11 @@ private fun SpriteScrubOverlay(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("左右拖动擦看 (${frameIndex + 1}/12)", color = TextMuted, fontSize = 12.sp)
+                    Text(
+                        if (privacyMode) "按住拖动看清 (${frameIndex + 1}/12)" else "左右拖动擦看 (${frameIndex + 1}/12)",
+                        color = TextMuted,
+                        fontSize = 12.sp
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             "卡片播",

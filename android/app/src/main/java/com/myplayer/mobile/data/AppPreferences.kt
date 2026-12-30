@@ -35,6 +35,23 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean("default_inline_muted", true)
         set(value) { prefs.edit().putBoolean("default_inline_muted", value).apply() }
 
+    // Privacy Mode (blur covers, video frames, and optional titles; hold to peek, release to re-blur)
+    var privacyMode: Boolean
+        get() = prefs.getBoolean("privacy_mode", false)
+        set(value) { prefs.edit().putBoolean("privacy_mode", value).apply() }
+
+    var privacyBlurLevel: Int
+        get() = prefs.getInt("privacy_blur_level", 65).coerceIn(10, 100)
+        set(value) { prefs.edit().putInt("privacy_blur_level", value.coerceIn(10, 100)).apply() }
+
+    var privacyBlurTitle: Boolean
+        get() = prefs.getBoolean("privacy_blur_title", true)
+        set(value) { prefs.edit().putBoolean("privacy_blur_title", value).apply() }
+
+    var privacyFlagSecure: Boolean
+        get() = prefs.getBoolean("privacy_flag_secure", true)
+        set(value) { prefs.edit().putBoolean("privacy_flag_secure", value).apply() }
+
     fun hasConnectionConfig(): Boolean = lanUrl.isNotBlank() || tsUrl.isNotBlank()
 
     // Plan A: Mobile-only favorite overrides layered over PC read-only favorite state.

@@ -3,6 +3,7 @@ package com.myplayer.mobile.ui
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
+import android.view.LayoutInflater
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -28,7 +29,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
@@ -74,6 +74,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -86,6 +88,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.myplayer.mobile.R
 import com.myplayer.mobile.data.ActiveRoute
 import com.myplayer.mobile.data.AppPreferences
 import com.myplayer.mobile.data.RouteKind
@@ -121,6 +124,7 @@ fun PlayerScreen(
     playlist: List<String>,
     initialRequest: PlayerLaunchRequest,
     favRevision: Int,
+    privacyRevision: Int,
     onToggleFavorite: (VideoItem) -> Unit,
     onRemoveFromPlaylist: (String) -> Unit,
     onClearPlaylist: (String) -> Unit,
@@ -132,6 +136,24 @@ fun PlayerScreen(
     val activeQueueIds = remember(playlist, videos) {
         if (playlist.isNotEmpty()) playlist.filter { videoById.containsKey(it) }
         else videos.map { it.id }
+    }
+
+    val privacyMode = remember(privacyRevision) { prefs.privacyMode }
+    val privacyBlurLevel = remember(privacyRevision) { prefs.privacyBlurLevel }
+    val privacyBlurTitle = remember(privacyRevision) { prefs.privacyBlurTitle }
+    var privacyPeeking by remember { mutableStateOf(false) }
+    var peekingListItemId by remember { mutableStateOf<String?>(null) }
+
+    // Immediately re-blur when app pauses or goes to background
+    DisposableEffect(activity) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                privacyPeeking = false
+                peekingListItemId = null
+            }
+        }
+        activity.lifecycle.addObserver(obs)
+        onDispose { activity.lifecycle.removeObserver(obs) }
     }
 
     var currentVideoId by remember { mutableStateOf(initialRequest.videoId) }
@@ -271,7 +293,6 @@ fun PlayerScreen(
             exoPlayer.seekTo((clamped * 1000.0).toLong())
             positionSec = clamped
         } else {
-            // If target is already inside current HLS segment window, seek directly; otherwise restart fast -ss HLS!
             val relSec = clamped - hlsBaseOffsetSec
             val loadedDurSec = exoPlayer.duration.takeIf { it > 0 }?.div(1000.0) ?: 0.0
             if (relSec >= 0 && relSec <= loadedDurSec) {
@@ -283,7 +304,6 @@ fun PlayerScreen(
         }
     }
 
-    // Initial load
     LaunchedEffect(Unit) {
         val startSec = when {
             initialRequest.explicitStartSec != null -> initialRequest.explicitStartSec
@@ -296,7 +316,6 @@ fun PlayerScreen(
         loadVideoStream(currentVideo, quality, startSec)
     }
 
-    // ExoPlayer listener
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -329,7 +348,6 @@ fun PlayerScreen(
         }
     }
 
-    // Sync orientation & system bars with fullscreen state (respecting vertical vs horizontal videos!)
     DisposableEffect(fullscreen, currentVideo.isVertical) {
         val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
         if (fullscreen) {
@@ -350,7 +368,6 @@ fun PlayerScreen(
         }
     }
 
-    // Position ticker + weak-network >8s buffering detector
     LaunchedEffect(exoPlayer, quality, activeRoute.kind) {
         var bufferingTicks = 0
         while (true) {
@@ -360,9 +377,7 @@ fun PlayerScreen(
             }
             if (isBuffering && quality == StreamQuality.DIRECT && activeRoute.kind == RouteKind.TAILSCALE) {
                 bufferingTicks++
-                if (bufferingTicks >= 16) { // ~8 seconds continuous buffering on WAN Direct
-                    weakNetPrompt = true
-                }
+                if (bufferingTicks >= 16) weakNetPrompt = true
             } else {
                 bufferingTicks = 0
             }
@@ -370,7 +385,6 @@ fun PlayerScreen(
         }
     }
 
-    // Auto-hide controls after 3.5s when playing
     LaunchedEffect(controlsVisible, isPlaying, locked) {
         if (controlsVisible && isPlaying && !locked) {
             delay(3500)
@@ -390,6 +404,8 @@ fun PlayerScreen(
 
     val isFav = remember(currentVideo.id, favRevision) { prefs.isFavorite(currentVideo) }
     val displayPos = draggingSeekSec ?: positionSec
+    val videoBlurred = privacyMode && !privacyPeeking
+    val titleBlurred = privacyMode && privacyBlurTitle && !privacyPeeking
 
     Column(
         modifier = Modifier
@@ -397,7 +413,6 @@ fun PlayerScreen(
             .background(BgDark)
             .let { if (fullscreen) it else it.statusBarsPadding() }
     ) {
-        // Video Stage
         val stageModifier = if (fullscreen) {
             Modifier.fillMaxSize()
         } else {
@@ -407,7 +422,7 @@ fun PlayerScreen(
         Box(
             modifier = stageModifier
                 .background(Color.Black)
-                .pointerInput(locked, currentVideo.id) {
+                .pointerInput(locked, currentVideo.id, privacyMode) {
                     detectTapGestures(
                         onTap = {
                             if (!locked) controlsVisible = !controlsVisible
@@ -431,15 +446,25 @@ fun PlayerScreen(
                             }
                         },
                         onLongPress = {
-                            if (locked) return@detectTapGestures
-                            temp2x = true
-                            exoPlayer.playbackParameters = PlaybackParameters(2.0f)
+                            if (privacyMode) {
+                                // Privacy Mode ON: long-press anywhere unblurs video & title at normal speed (even if locked!)
+                                privacyPeeking = true
+                            } else if (!locked) {
+                                temp2x = true
+                                exoPlayer.playbackParameters = PlaybackParameters(2.0f)
+                            }
                         },
                         onPress = {
-                            tryAwaitRelease()
-                            if (temp2x) {
-                                temp2x = false
-                                exoPlayer.playbackParameters = PlaybackParameters(speed)
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                if (privacyPeeking) {
+                                    privacyPeeking = false
+                                }
+                                if (temp2x) {
+                                    temp2x = false
+                                    exoPlayer.playbackParameters = PlaybackParameters(speed)
+                                }
                             }
                         }
                     )
@@ -449,7 +474,7 @@ fun PlayerScreen(
                     var accumX = 0f
                     var startSec = 0.0
                     detectDragGestures(
-                        onDragStart = { offset ->
+                        onDragStart = {
                             if (locked) return@detectDragGestures
                             dragMode = ""
                             accumX = 0f
@@ -509,19 +534,25 @@ fun PlayerScreen(
                     )
                 }
         ) {
+            // TextureView-backed PlayerView so GPU RenderEffect blurs live moving video frames at 60fps!
             AndroidView(
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
+                    (LayoutInflater.from(ctx).inflate(R.layout.player_texture_view, null) as PlayerView).apply {
                         useController = false
                         keepScreenOn = true
                         player = exoPlayer
+                        applyVideoBlurEffect(this, videoBlurred, privacyBlurLevel)
                     }
                 },
                 update = { view ->
                     view.resizeMode = if (aspectFill) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    applyVideoBlurEffect(view, videoBlurred, privacyBlurLevel)
                 },
                 modifier = Modifier.fillMaxSize()
             )
+
+            // Veil sits directly above video, BELOW HUD controls (so buttons & timecode stay sharp!)
+            PrivacyMediaVeil(videoBlurred, privacyBlurLevel)
 
             if (isBuffering && playbackError == null) {
                 CircularProgressIndicator(color = AccentCyan, modifier = Modifier.align(Alignment.Center).size(36.dp))
@@ -612,7 +643,14 @@ fun PlayerScreen(
                         }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
                         }
-                        Text(currentVideo.name, color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            currentVideo.name,
+                            color = privacyTitleColor(Color.White, titleBlurred),
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.privacyTitleBlur(titleBlurred, privacyBlurLevel)
+                        )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         HudPill("${quality.label} ▾") { showQualitySheet = true }
@@ -629,6 +667,21 @@ fun PlayerScreen(
                             Icon(Icons.Default.Lock, contentDescription = "锁屏", tint = Color.White, modifier = Modifier.size(18.dp))
                         }
                     }
+                }
+
+                // Subtle privacy reminder badge when blurred & HUD visible
+                if (videoBlurred && playbackError == null) {
+                    Text(
+                        "隐私模糊 · 长按画面临时查看",
+                        color = AccentAmber,
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 46.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.Black.copy(alpha = 0.72f))
+                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
                 }
 
                 // Center Play/Pause
@@ -683,7 +736,7 @@ fun PlayerScreen(
                     }
                 }
 
-                // Bottom Seek Bar & Controls (Fullscreen includes Prev/Next + Favorite!)
+                // Bottom Seek Bar & Controls
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -713,7 +766,6 @@ fun PlayerScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (fullscreen) {
-                            // Fullscreen Prev / Next controls directly accessible!
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 FullscreenNavButton("上一部", Icons.Default.SkipPrevious, hasPrev) {
                                     if (hasPrev) switchToVideo(activeQueueIds[currentIndex - 1])
@@ -771,8 +823,21 @@ fun PlayerScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(currentVideo.name, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp)
+                            .privacyHoldToPeek(privacyMode && privacyBlurTitle, "player-title") { privacyPeeking = it }
+                    ) {
+                        Text(
+                            currentVideo.name,
+                            color = privacyTitleColor(TextPrimary, titleBlurred),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.privacyTitleBlur(titleBlurred, privacyBlurLevel)
+                        )
                         Spacer(Modifier.height(2.dp))
                         Text(
                             "${currentVideo.resBadge.ifBlank { currentVideo.ext.uppercase().trimStart('.') }} · ${formatFileSize(currentVideo.size)} · ${"%.1f".format(currentVideo.bitrateMbps)} Mbps",
@@ -851,12 +916,16 @@ fun PlayerScreen(
                         val item = videoById[id] ?: return@itemsIndexed
                         val isCur = id == currentVideo.id
                         val isNext = currentIndex >= 0 && idx == currentIndex + 1
+                        val itemTitleBlurred = privacyMode && privacyBlurTitle && peekingListItemId != id
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(if (isCur) AccentCyan.copy(alpha = 0.14f) else CardDark)
                                 .border(1.dp, if (isCur) AccentCyan.copy(alpha = 0.45f) else CardBorder, RoundedCornerShape(10.dp))
+                                .privacyHoldToPeek(privacyMode && privacyBlurTitle, "pl-$id") { active ->
+                                    peekingListItemId = if (active) id else if (peekingListItemId == id) null else peekingListItemId
+                                }
                                 .clickable { if (!isCur) switchToVideo(id) }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -864,10 +933,11 @@ fun PlayerScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     (if (isCur) "▶ " else "") + item.name,
-                                    color = if (isCur) AccentCyan else TextPrimary,
+                                    color = privacyTitleColor(if (isCur) AccentCyan else TextPrimary, itemTitleBlurred),
                                     fontSize = 13.sp,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.privacyTitleBlur(itemTitleBlurred, privacyBlurLevel)
                                 )
                                 Text(
                                     buildString {
@@ -927,18 +997,22 @@ fun PlayerScreen(
 
     // Fullscreen Queue Overlay Sheet
     if (showQueueSheet) {
-        ModalBottomSheet(onDismissRequest = { showQueueSheet = false }, containerColor = CardDark) {
+        ModalBottomSheet(onDismissRequest = { showQueueSheet = false; peekingListItemId = null }, containerColor = CardDark) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("播放列表 (${activeQueueIds.size})", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 LazyColumn(modifier = Modifier.height(260.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     itemsIndexed(activeQueueIds, key = { _, id -> id }) { _, id ->
                         val item = videoById[id] ?: return@itemsIndexed
                         val isCur = id == currentVideo.id
+                        val itemTitleBlurred = privacyMode && privacyBlurTitle && peekingListItemId != id
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(if (isCur) AccentCyan.copy(alpha = 0.15f) else ChipBg)
+                                .privacyHoldToPeek(privacyMode && privacyBlurTitle, "fs-$id") { active ->
+                                    peekingListItemId = if (active) id else if (peekingListItemId == id) null else peekingListItemId
+                                }
                                 .clickable {
                                     showQueueSheet = false
                                     if (!isCur) switchToVideo(id)
@@ -948,11 +1022,11 @@ fun PlayerScreen(
                         ) {
                             Text(
                                 (if (isCur) "▶ " else "") + item.name,
-                                color = if (isCur) AccentCyan else TextPrimary,
+                                color = privacyTitleColor(if (isCur) AccentCyan else TextPrimary, itemTitleBlurred),
                                 fontSize = 13.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).privacyTitleBlur(itemTitleBlurred, privacyBlurLevel)
                             )
                             Text(formatDuration(item.duration), color = TextMuted, fontSize = 12.sp)
                         }

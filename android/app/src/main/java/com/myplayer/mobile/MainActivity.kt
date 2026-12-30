@@ -7,6 +7,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -122,7 +123,17 @@ private fun MyPlayerApp(
     var playlist by remember { mutableStateOf(prefs.getPlaylist()) }
     var favRevision by remember { mutableIntStateOf(0) }
     var resumeRevision by remember { mutableIntStateOf(0) }
+    var privacyRevision by remember { mutableIntStateOf(0) }
     var playerLaunch by remember { mutableStateOf<PlayerLaunchRequest?>(null) }
+
+    // Apply or clear FLAG_SECURE (hides recent-apps thumbnail & blocks screenshots when Privacy Mode is ON)
+    LaunchedEffect(privacyRevision) {
+        if (prefs.privacyMode && prefs.privacyFlagSecure) {
+            activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
 
     fun showMessage(msg: String) {
         scope.launch {
@@ -229,6 +240,7 @@ private fun MyPlayerApp(
                     imageLoader = imageLoader,
                     onBack = { screen = AppScreen.HOME },
                     onOpenPair = { screen = AppScreen.PAIR },
+                    onPrivacyChanged = { privacyRevision++ },
                     onShowMessage = ::showMessage
                 )
 
@@ -245,6 +257,7 @@ private fun MyPlayerApp(
                     playlist = playlist,
                     favRevision = favRevision,
                     resumeRevision = resumeRevision,
+                    privacyRevision = privacyRevision,
                     onRefresh = { refreshRouteAndLibrary() },
                     onOpenSettings = { screen = AppScreen.SETTINGS },
                     onOpenPair = { screen = AppScreen.PAIR },
@@ -309,6 +322,7 @@ private fun MyPlayerApp(
                             playlist = playlist,
                             initialRequest = req,
                             favRevision = favRevision,
+                            privacyRevision = privacyRevision,
                             onToggleFavorite = { video ->
                                 val nowFav = prefs.toggleFavorite(video)
                                 favRevision++
