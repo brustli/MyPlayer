@@ -152,3 +152,25 @@ P5 使用生成的视频与二进制副本，验证 Windows 实际句柄操作�
 按当前需求，备份、导出和打包暂缓；下一步进入现有版本的阶段性验收与本地体验。验收记录和简短体验步骤见 [阶段验收](docs/STAGE_ACCEPTANCE_20261012.md)。
 
 需求依据已归档为 [原设计方案](docs/Local_Video_Library_V1_Plan_20261010.md)。阶段范围见 [P0](docs/P0_IMPLEMENTATION.md)、[P1](docs/P1_IMPLEMENTATION.md)、[P2](docs/P2_IMPLEMENTATION.md)、[P3](docs/P3_IMPLEMENTATION.md)、[P4](docs/P4_IMPLEMENTATION.md)、[P5 实施说明](docs/P5_IMPLEMENTATION.md)。
+
+## 移动端共享播放（局域网 + Tailscale）
+
+新增 **PC 独立 Go 后台服务（`server/`）** 与 **原生 Android 客户端（`android/`）**，支持在家走物理局域网直连、出门走 Tailscale 加密隧道播放电脑视频库；PC 后台严格以只读 WAL 模式访问 `.p0-data/library.sqlite`，不回写电脑进度或修改本地文件。详细设计与交互规格见 [移动端共享规格](docs/MOBILE_STREAMING_SPEC.md)。
+
+### 1. 编译与启动 PC 独立后台服务
+
+```powershell
+# 编译无黑窗单文件托盘服务 dist\myplayer-server.exe（CGO_ENABLED=0）
+.\scripts\build-server.ps1
+
+# 首次以管理员权限放行 TCP 9765（局域网 Private + Tailscale 100.64.0.0/10）
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-firewall.ps1
+
+# 启动托盘后台服务（右键托盘可勾选「开机自动启动」，双击打开本机配对二维码页）
+.\dist\myplayer-server.exe
+```
+
+### 2. 安装 Android 客户端（MyPlayer Mobile）
+
+- 推送至 GitHub 后由 [.github/workflows/build-android.yml](.github/workflows/build-android.yml) 云端自动构建并发布至 GitHub Releases，下载 `MyPlayer-Mobile-release.apk` 安装即可；
+- 打开 App 点击 **「扫描 PC 配对二维码」** 扫描本机 `http://127.0.0.1:9765/` 上的二维码，一次配齐局域网地址、Tailscale 地址与访问密钥。

@@ -9,3 +9,9 @@ dist/
 .p4-smoke/
 .p5-smoke/
 *.log
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.jks
+*.keystore
