@@ -45,6 +45,7 @@ import com.myplayer.mobile.ui.PairScreen
 import com.myplayer.mobile.ui.PlayerLaunchRequest
 import com.myplayer.mobile.ui.PlayerScreen
 import com.myplayer.mobile.ui.SettingsScreen
+import com.myplayer.mobile.ui.rememberLibraryBrowseState
 import com.myplayer.mobile.ui.theme.BgDark
 import com.myplayer.mobile.ui.theme.MyPlayerTheme
 import kotlinx.coroutines.launch
@@ -125,6 +126,7 @@ private fun MyPlayerApp(
     var resumeRevision by remember { mutableIntStateOf(0) }
     var privacyRevision by remember { mutableIntStateOf(0) }
     var playerLaunch by remember { mutableStateOf<PlayerLaunchRequest?>(null) }
+    val libraryBrowseState = rememberLibraryBrowseState()
 
     // Apply or clear FLAG_SECURE (hides recent-apps thumbnail & blocks screenshots when Privacy Mode is ON)
     LaunchedEffect(privacyRevision) {
@@ -229,6 +231,8 @@ private fun MyPlayerApp(
                     client = client,
                     onPaired = {
                         activeRoute = null
+                        libraryBrowseState.resetFilters()
+                        scope.launch { libraryBrowseState.resetAllScrollToTop() }
                         screen = AppScreen.HOME
                         refreshRouteAndLibrary()
                     }
@@ -248,6 +252,7 @@ private fun MyPlayerApp(
                     prefs = prefs,
                     client = client,
                     imageLoader = imageLoader,
+                    browseState = libraryBrowseState,
                     activeRoute = activeRoute,
                     probing = probing,
                     loadError = loadError,

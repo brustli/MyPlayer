@@ -3,6 +3,12 @@ package com.myplayer.mobile.ui
 import android.graphics.Bitmap
 import android.view.LayoutInflater
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -24,9 +30,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -41,6 +50,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
@@ -61,6 +71,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -72,6 +83,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -135,6 +147,58 @@ data class PlayerLaunchRequest(
     val forcedQuality: StreamQuality? = null
 )
 
+class LibraryBrowseState(
+    val largeListState: LazyListState,
+    val gridState: LazyGridState,
+    val compactListState: LazyListState
+) {
+    var searchOpen by mutableStateOf(false)
+    var query by mutableStateOf("")
+    var filterMode by mutableStateOf("all")
+    var selectedSourceId by mutableStateOf("")
+    var selectedFolder by mutableStateOf("")
+    var selectedTagId by mutableStateOf("")
+    var sortOption by mutableStateOf(SortOption.ADDED)
+
+    // Records the last filter/sort/search key applied so re-entering LibraryScreen from
+    // PlayerScreen/SettingsScreen NEVER resets scroll, while genuine filter changes DO jump to top.
+    var lastAppliedFilterKey by mutableStateOf<String?>(null)
+
+    fun currentFilterKey(): String =
+        "$filterMode|$selectedSourceId|$selectedFolder|$selectedTagId|${sortOption.name}|${query.trim().lowercase()}"
+
+    suspend fun resetAllScrollToTop() {
+        largeListState.scrollToItem(0)
+        gridState.scrollToItem(0)
+        compactListState.scrollToItem(0)
+    }
+
+    fun resetFilters() {
+        searchOpen = false
+        query = ""
+        filterMode = "all"
+        selectedSourceId = ""
+        selectedFolder = ""
+        selectedTagId = ""
+        sortOption = SortOption.ADDED
+        lastAppliedFilterKey = null
+    }
+}
+
+@Composable
+fun rememberLibraryBrowseState(): LibraryBrowseState {
+    val largeListState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
+    val compactListState = rememberLazyListState()
+    return remember(largeListState, gridState, compactListState) {
+        LibraryBrowseState(
+            largeListState = largeListState,
+            gridState = gridState,
+            compactListState = compactListState
+        )
+    }
+}
+
 @OptIn(UnstableApi::class)
 @kotlin.OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -142,6 +206,7 @@ fun LibraryScreen(
     prefs: AppPreferences,
     client: MyPlayerClient,
     imageLoader: ImageLoader,
+    browseState: LibraryBrowseState,
     activeRoute: ActiveRoute?,
     probing: Boolean,
     loadError: String?,
@@ -187,13 +252,6 @@ fun LibraryScreen(
         onDispose { owner?.lifecycle?.removeObserver(obs) }
     }
 
-    var searchOpen by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
-    var filterMode by remember { mutableStateOf("all") }
-    var selectedSourceId by remember { mutableStateOf("") }
-    var selectedFolder by remember { mutableStateOf("") }
-    var selectedTagId by remember { mutableStateOf("") }
-    var sortOption by remember { mutableStateOf(SortOption.ADDED) }
     var layoutMode by remember { mutableStateOf(prefs.layoutMode) }
 
     // Bottom sheets
@@ -216,7 +274,52 @@ fun LibraryScreen(
     var inlinePositionSec by remember { mutableDoubleStateOf(0.0) }
     var inlineHlsSessionId by remember { mutableStateOf<String?>(null) }
 
-    val largeListState = rememberLazyListState()
+    val largeListState = browseState.largeListState
+    val gridState = browseState.gridState
+    val compactListState = browseState.compactListState
+
+    // Reset scroll to top ONLY when filter/sort/search genuinely changes (NOT when returning from Player/Settings)
+    val filterKey = browseState.currentFilterKey()
+    LaunchedEffect(filterKey) {
+        val prev = browseState.lastAppliedFilterKey
+        browseState.lastAppliedFilterKey = filterKey
+        if (prev != null && prev != filterKey) {
+            browseState.resetAllScrollToTop()
+        }
+    }
+
+    // Floating Back-to-Top button visibility (Option B: appear while scrolling past threshold, auto-hide after 3s idle)
+    val pastTopThreshold by remember(layoutMode, browseState) {
+        derivedStateOf {
+            when (layoutMode) {
+                LayoutMode.LARGE -> largeListState.firstVisibleItemIndex >= 2
+                LayoutMode.GRID -> gridState.firstVisibleItemIndex >= 4
+                LayoutMode.LIST -> compactListState.firstVisibleItemIndex >= 6
+            }
+        }
+    }
+    val isListScrolling by remember(layoutMode, browseState) {
+        derivedStateOf {
+            when (layoutMode) {
+                LayoutMode.LARGE -> largeListState.isScrollInProgress
+                LayoutMode.GRID -> gridState.isScrollInProgress
+                LayoutMode.LIST -> compactListState.isScrollInProgress
+            }
+        }
+    }
+    var showBackToTop by remember { mutableStateOf(false) }
+    var returningToTop by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isListScrolling, pastTopThreshold, returningToTop) {
+        if (!pastTopThreshold || returningToTop) {
+            showBackToTop = false
+        } else if (isListScrolling) {
+            showBackToTop = true
+        } else if (showBackToTop) {
+            delay(3_000)
+            showBackToTop = false
+        }
+    }
 
     val inlinePlayer = remember {
         val extractors = DefaultExtractorsFactory()
@@ -360,18 +463,25 @@ fun LibraryScreen(
 
     val resumeMap = remember(resumeRevision) { prefs.getResumeMap() }
     val filtered = remember(
-        videos, query, filterMode, selectedSourceId, selectedFolder, selectedTagId, sortOption, favRevision
+        videos,
+        browseState.query,
+        browseState.filterMode,
+        browseState.selectedSourceId,
+        browseState.selectedFolder,
+        browseState.selectedTagId,
+        browseState.sortOption,
+        favRevision
     ) {
         videos.filter { v ->
-            if (filterMode == "favorite" && !prefs.isFavorite(v)) return@filter false
-            if (filterMode == "candidate" && !v.candidate) return@filter false
-            if (selectedSourceId.isNotBlank() && v.sourceId != selectedSourceId) return@filter false
-            if (selectedFolder.isNotBlank() && !v.folder.equals(selectedFolder, ignoreCase = true) && !v.folder.startsWith("$selectedFolder/", ignoreCase = true)) return@filter false
-            if (selectedTagId.isNotBlank() && v.tags.none { it.id == selectedTagId }) return@filter false
-            if (query.isNotBlank() && !v.name.contains(query.trim(), ignoreCase = true)) return@filter false
+            if (browseState.filterMode == "favorite" && !prefs.isFavorite(v)) return@filter false
+            if (browseState.filterMode == "candidate" && !v.candidate) return@filter false
+            if (browseState.selectedSourceId.isNotBlank() && v.sourceId != browseState.selectedSourceId) return@filter false
+            if (browseState.selectedFolder.isNotBlank() && !v.folder.equals(browseState.selectedFolder, ignoreCase = true) && !v.folder.startsWith("${browseState.selectedFolder}/", ignoreCase = true)) return@filter false
+            if (browseState.selectedTagId.isNotBlank() && v.tags.none { it.id == browseState.selectedTagId }) return@filter false
+            if (browseState.query.isNotBlank() && !v.name.contains(browseState.query.trim(), ignoreCase = true)) return@filter false
             true
         }.let { list ->
-            when (sortOption) {
+            when (browseState.sortOption) {
                 SortOption.NAME -> list.sortedBy { it.name.lowercase() }
                 SortOption.DURATION -> list.sortedByDescending { it.duration }
                 SortOption.SIZE -> list.sortedByDescending { it.size }
@@ -381,9 +491,45 @@ fun LibraryScreen(
         }
     }
 
+    fun scrollToTopSmoothly() {
+        stopInlinePlayback()
+        scrubVideoId = null
+        scrubBitmap = null
+        peekingVideoId = null
+        returningToTop = true
+        scope.launch {
+            try {
+                when (layoutMode) {
+                    LayoutMode.LARGE -> {
+                        if (largeListState.firstVisibleItemIndex > 15) {
+                            largeListState.scrollToItem(8)
+                        }
+                        largeListState.animateScrollToItem(0)
+                    }
+
+                    LayoutMode.GRID -> {
+                        if (gridState.firstVisibleItemIndex > 24) {
+                            gridState.scrollToItem(12)
+                        }
+                        gridState.animateScrollToItem(0)
+                    }
+
+                    LayoutMode.LIST -> {
+                        if (compactListState.firstVisibleItemIndex > 30) {
+                            compactListState.scrollToItem(15)
+                        }
+                        compactListState.animateScrollToItem(0)
+                    }
+                }
+            } finally {
+                returningToTop = false
+            }
+        }
+    }
+
     val favCount = remember(videos, favRevision) { videos.count { prefs.isFavorite(it) } }
-    val currentSource = sources.firstOrNull { it.id == selectedSourceId }
-    val currentTag = tags.firstOrNull { it.id == selectedTagId }
+    val currentSource = sources.firstOrNull { it.id == browseState.selectedSourceId }
+    val currentTag = tags.firstOrNull { it.id == browseState.selectedTagId }
 
     Column(modifier = Modifier.fillMaxSize().background(BgDark)) {
         // Top Bar
@@ -451,7 +597,7 @@ fun LibraryScreen(
                     Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "播放列表", tint = TextPrimary, modifier = Modifier.size(16.dp))
                     Text(playlist.size.toString(), color = TextPrimary, fontSize = 12.sp)
                 }
-                IconButton(onClick = { searchOpen = !searchOpen }) {
+                IconButton(onClick = { browseState.searchOpen = !browseState.searchOpen }) {
                     Icon(Icons.Default.Search, contentDescription = "搜索", tint = TextPrimary)
                 }
                 IconButton(onClick = { stopInlinePlayback(); onOpenSettings() }) {
@@ -460,7 +606,7 @@ fun LibraryScreen(
             }
         }
 
-        if (searchOpen) {
+        if (browseState.searchOpen) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -468,13 +614,13 @@ fun LibraryScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
+                    value = browseState.query,
+                    onValueChange = { browseState.query = it },
                     placeholder = { Text("搜索视频文件名...", color = TextMuted, fontSize = 13.sp) },
                     singleLine = true,
                     trailingIcon = {
-                        if (query.isNotEmpty()) {
-                            IconButton(onClick = { query = "" }) {
+                        if (browseState.query.isNotEmpty()) {
+                            IconButton(onClick = { browseState.query = "" }) {
                                 Icon(Icons.Default.Close, contentDescription = "清除", tint = TextMuted)
                             }
                         }
@@ -498,20 +644,20 @@ fun LibraryScreen(
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilterPill("全部", filterMode == "all") { filterMode = "all" }
-            FilterPill("★ 收藏 ($favCount)", filterMode == "favorite", activeColor = AccentAmber) { filterMode = "favorite" }
-            FilterPill("◆ 候选", filterMode == "candidate") { filterMode = "candidate" }
+            FilterPill("全部", browseState.filterMode == "all") { browseState.filterMode = "all" }
+            FilterPill("★ 收藏 ($favCount)", browseState.filterMode == "favorite", activeColor = AccentAmber) { browseState.filterMode = "favorite" }
+            FilterPill("◆ 候选", browseState.filterMode == "candidate") { browseState.filterMode = "candidate" }
             FilterPill(
                 label = when {
-                    selectedFolder.isNotBlank() -> "📁 $selectedFolder"
+                    browseState.selectedFolder.isNotBlank() -> "📁 ${browseState.selectedFolder}"
                     currentSource != null -> "📁 ${currentSource.name}"
                     else -> "📁 来源 ▾"
                 },
-                selected = selectedSourceId.isNotBlank()
+                selected = browseState.selectedSourceId.isNotBlank()
             ) { showSourceSheet = true }
             FilterPill(
                 label = currentTag?.let { "🏷 ${it.name}" } ?: "🏷 标签 ▾",
-                selected = selectedTagId.isNotBlank()
+                selected = browseState.selectedTagId.isNotBlank()
             ) { showTagSheet = true }
         }
 
@@ -529,182 +675,239 @@ fun LibraryScreen(
                 fontSize = 12.sp
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallChip("${sortOption.label} ▾", false) { showSortSheet = true }
+                SmallChip("${browseState.sortOption.label} ▾", false) { showSortSheet = true }
                 SmallChip(layoutMode.label, layoutMode == LayoutMode.LARGE) {
+                    val anchorIdx = when (layoutMode) {
+                        LayoutMode.LARGE -> largeListState.firstVisibleItemIndex
+                        LayoutMode.GRID -> gridState.firstVisibleItemIndex
+                        LayoutMode.LIST -> compactListState.firstVisibleItemIndex
+                    }
                     stopInlinePlayback()
                     scrubVideoId = null
                     scrubBitmap = null
                     peekingVideoId = null
-                    layoutMode = layoutMode.next()
-                    prefs.layoutMode = layoutMode
+                    showBackToTop = false
+                    val nextLayout = layoutMode.next()
+                    layoutMode = nextLayout
+                    prefs.layoutMode = nextLayout
+                    val targetIdx = if (filtered.isEmpty()) 0 else anchorIdx.coerceIn(0, filtered.lastIndex)
+                    scope.launch {
+                        when (nextLayout) {
+                            LayoutMode.LARGE -> largeListState.scrollToItem(targetIdx)
+                            LayoutMode.GRID -> gridState.scrollToItem(targetIdx)
+                            LayoutMode.LIST -> compactListState.scrollToItem(targetIdx)
+                        }
+                    }
                 }
             }
         }
 
-        // Main Content Area
-        when {
-            activeRoute == null && loadError != null -> {
-                Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("无法连接到 PC 服务端", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                        Text(loadError, color = TextMuted, fontSize = 13.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(
-                                onClick = onRefresh,
-                                colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = BgDark)
-                            ) {
-                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("重试探测")
+        // Main Content Area (+ auto-hiding floating Back-to-Top button)
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                activeRoute == null && loadError != null -> {
+                    Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("无法连接到 PC 服务端", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            Text(loadError, color = TextMuted, fontSize = 13.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(
+                                    onClick = onRefresh,
+                                    colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = BgDark)
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("重试探测")
+                                }
+                                OutlinedButton(onClick = onOpenPair) {
+                                    Text("检查连接配置", color = TextPrimary)
+                                }
                             }
-                            OutlinedButton(onClick = onOpenPair) {
-                                Text("检查连接配置", color = TextPrimary)
-                            }
+                        }
+                    }
+                }
+
+                probing && videos.isEmpty() -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = AccentCyan)
+                    }
+                }
+
+                filtered.isEmpty() -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("没有符合条件的视频", color = TextMuted, fontSize = 14.sp)
+                            OutlinedButton(onClick = {
+                                browseState.query = ""
+                                browseState.filterMode = "all"
+                                browseState.selectedSourceId = ""
+                                browseState.selectedFolder = ""
+                                browseState.selectedTagId = ""
+                            }) { Text("重置筛选", color = AccentCyan) }
+                        }
+                    }
+                }
+
+                layoutMode == LayoutMode.LARGE -> {
+                    LazyColumn(
+                        state = largeListState,
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 76.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(filtered, key = { it.id }) { video ->
+                            val isPeeking = peekingVideoId == video.id
+                            LargeVideoCard(
+                                video = video,
+                                coverUrl = activeRoute?.let { client.coverUrl(it.baseUrl, video) },
+                                imageLoader = imageLoader,
+                                isFavorite = prefs.isFavorite(video),
+                                inQueue = playlist.contains(video.id),
+                                resumeSec = resumeMap[video.id] ?: 0.0,
+                                defaultInlineMuted = prefs.defaultInlineMuted,
+                                privacyMode = privacyMode,
+                                privacyBlurLevel = privacyBlurLevel,
+                                privacyBlurTitle = privacyBlurTitle,
+                                isPeeking = isPeeking,
+                                onPeekingChange = { active ->
+                                    peekingVideoId = if (active) video.id else if (peekingVideoId == video.id) null else peekingVideoId
+                                },
+                                isInlineActive = inlineVideoId == video.id,
+                                inlinePlaying = inlinePlaying,
+                                inlineMuted = inlineMuted,
+                                inlinePositionSec = inlinePositionSec,
+                                inlinePlayer = inlinePlayer,
+                                isScrubActive = scrubVideoId == video.id,
+                                scrubBitmap = scrubBitmap,
+                                scrubLoading = scrubLoading,
+                                scrubFrame = scrubFrame,
+                                onOpenFull = {
+                                    stopInlinePlayback()
+                                    onOpenPlayer(PlayerLaunchRequest(video.id))
+                                },
+                                onOpenMenu = { menuVideo = video },
+                                onStartInline = { startInlinePlayback(video) },
+                                onStopInline = { stopInlinePlayback() },
+                                onToggleInlineMute = {
+                                    inlineMuted = !inlineMuted
+                                    inlinePlayer.volume = if (inlineMuted) 0f else 1f
+                                },
+                                onHandoffInline = {
+                                    val sec = inlinePlayer.currentPosition / 1000.0
+                                    stopInlinePlayback()
+                                    onOpenPlayer(PlayerLaunchRequest(video.id, explicitStartSec = sec))
+                                },
+                                onToggleScrub = { startScrub(video) },
+                                onScrubFrameChange = { scrubFrame = it },
+                                onPlayFromScrubInline = { sec -> startInlinePlayback(video, explicitStartSec = sec) },
+                                onPlayFromScrubFull = { sec ->
+                                    scrubVideoId = null
+                                    scrubBitmap = null
+                                    onOpenPlayer(PlayerLaunchRequest(video.id, explicitStartSec = sec))
+                                }
+                            )
+                        }
+                    }
+                }
+
+                layoutMode == LayoutMode.GRID -> {
+                    LazyVerticalGrid(
+                        state = gridState,
+                        columns = GridCells.Fixed(2),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 76.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(filtered, key = { it.id }) { video ->
+                            GridVideoCard(
+                                video = video,
+                                coverUrl = activeRoute?.let { client.coverUrl(it.baseUrl, video) },
+                                imageLoader = imageLoader,
+                                isFavorite = prefs.isFavorite(video),
+                                inQueue = playlist.contains(video.id),
+                                resumeSec = resumeMap[video.id] ?: 0.0,
+                                privacyMode = privacyMode,
+                                privacyBlurLevel = privacyBlurLevel,
+                                privacyBlurTitle = privacyBlurTitle,
+                                isPeeking = peekingVideoId == video.id,
+                                onPeekingChange = { active ->
+                                    peekingVideoId = if (active) video.id else if (peekingVideoId == video.id) null else peekingVideoId
+                                },
+                                isScrubActive = scrubVideoId == video.id,
+                                scrubBitmap = scrubBitmap,
+                                scrubLoading = scrubLoading,
+                                scrubFrame = scrubFrame,
+                                onClick = { onOpenPlayer(PlayerLaunchRequest(video.id)) },
+                                onOpenMenu = { menuVideo = video },
+                                onToggleScrub = { startScrub(video) },
+                                onScrubFrameChange = { scrubFrame = it }
+                            )
+                        }
+                    }
+                }
+
+                else -> {
+                    LazyColumn(
+                        state = compactListState,
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 76.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(filtered, key = { it.id }) { video ->
+                            CompactVideoRow(
+                                video = video,
+                                coverUrl = activeRoute?.let { client.coverUrl(it.baseUrl, video) },
+                                imageLoader = imageLoader,
+                                isFavorite = prefs.isFavorite(video),
+                                inQueue = playlist.contains(video.id),
+                                resumeSec = resumeMap[video.id] ?: 0.0,
+                                privacyMode = privacyMode,
+                                privacyBlurLevel = privacyBlurLevel,
+                                privacyBlurTitle = privacyBlurTitle,
+                                isPeeking = peekingVideoId == video.id,
+                                onPeekingChange = { active ->
+                                    peekingVideoId = if (active) video.id else if (peekingVideoId == video.id) null else peekingVideoId
+                                },
+                                onClick = { onOpenPlayer(PlayerLaunchRequest(video.id)) },
+                                onOpenMenu = { menuVideo = video }
+                            )
                         }
                     }
                 }
             }
 
-            probing && videos.isEmpty() -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = AccentCyan)
-                }
-            }
+            val backToTopVisible = showBackToTop &&
+                pastTopThreshold &&
+                scrubVideoId == null &&
+                peekingVideoId == null &&
+                activeRoute != null &&
+                filtered.isNotEmpty()
 
-            filtered.isEmpty() -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("没有符合条件的视频", color = TextMuted, fontSize = 14.sp)
-                        OutlinedButton(onClick = {
-                            query = ""; filterMode = "all"; selectedSourceId = ""; selectedFolder = ""; selectedTagId = ""
-                        }) { Text("重置筛选", color = AccentCyan) }
-                    }
-                }
-            }
-
-            layoutMode == LayoutMode.LARGE -> {
-                LazyColumn(
-                    state = largeListState,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxSize()
+            AnimatedVisibility(
+                visible = backToTopVisible,
+                enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.85f),
+                exit = fadeOut(tween(220)) + scaleOut(tween(220), targetScale = 0.85f),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 20.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .shadow(8.dp, CircleShape)
+                        .clip(CircleShape)
+                        .background(CardDark.copy(alpha = 0.90f))
+                        .border(1.dp, AccentCyan.copy(alpha = 0.50f), CircleShape)
+                        .clickable { scrollToTopSmoothly() },
+                    contentAlignment = Alignment.Center
                 ) {
-                    items(filtered, key = { it.id }) { video ->
-                        val isPeeking = peekingVideoId == video.id
-                        LargeVideoCard(
-                            video = video,
-                            coverUrl = activeRoute?.let { client.coverUrl(it.baseUrl, video) },
-                            imageLoader = imageLoader,
-                            isFavorite = prefs.isFavorite(video),
-                            inQueue = playlist.contains(video.id),
-                            resumeSec = resumeMap[video.id] ?: 0.0,
-                            defaultInlineMuted = prefs.defaultInlineMuted,
-                            privacyMode = privacyMode,
-                            privacyBlurLevel = privacyBlurLevel,
-                            privacyBlurTitle = privacyBlurTitle,
-                            isPeeking = isPeeking,
-                            onPeekingChange = { active ->
-                                peekingVideoId = if (active) video.id else if (peekingVideoId == video.id) null else peekingVideoId
-                            },
-                            isInlineActive = inlineVideoId == video.id,
-                            inlinePlaying = inlinePlaying,
-                            inlineMuted = inlineMuted,
-                            inlinePositionSec = inlinePositionSec,
-                            inlinePlayer = inlinePlayer,
-                            isScrubActive = scrubVideoId == video.id,
-                            scrubBitmap = scrubBitmap,
-                            scrubLoading = scrubLoading,
-                            scrubFrame = scrubFrame,
-                            onOpenFull = {
-                                stopInlinePlayback()
-                                onOpenPlayer(PlayerLaunchRequest(video.id))
-                            },
-                            onOpenMenu = { menuVideo = video },
-                            onStartInline = { startInlinePlayback(video) },
-                            onStopInline = { stopInlinePlayback() },
-                            onToggleInlineMute = {
-                                inlineMuted = !inlineMuted
-                                inlinePlayer.volume = if (inlineMuted) 0f else 1f
-                            },
-                            onHandoffInline = {
-                                val sec = inlinePlayer.currentPosition / 1000.0
-                                stopInlinePlayback()
-                                onOpenPlayer(PlayerLaunchRequest(video.id, explicitStartSec = sec))
-                            },
-                            onToggleScrub = { startScrub(video) },
-                            onScrubFrameChange = { scrubFrame = it },
-                            onPlayFromScrubInline = { sec -> startInlinePlayback(video, explicitStartSec = sec) },
-                            onPlayFromScrubFull = { sec ->
-                                scrubVideoId = null
-                                scrubBitmap = null
-                                onOpenPlayer(PlayerLaunchRequest(video.id, explicitStartSec = sec))
-                            }
-                        )
-                    }
-                }
-            }
-
-            layoutMode == LayoutMode.GRID -> {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    items(filtered, key = { it.id }) { video ->
-                        GridVideoCard(
-                            video = video,
-                            coverUrl = activeRoute?.let { client.coverUrl(it.baseUrl, video) },
-                            imageLoader = imageLoader,
-                            isFavorite = prefs.isFavorite(video),
-                            inQueue = playlist.contains(video.id),
-                            resumeSec = resumeMap[video.id] ?: 0.0,
-                            privacyMode = privacyMode,
-                            privacyBlurLevel = privacyBlurLevel,
-                            privacyBlurTitle = privacyBlurTitle,
-                            isPeeking = peekingVideoId == video.id,
-                            onPeekingChange = { active ->
-                                peekingVideoId = if (active) video.id else if (peekingVideoId == video.id) null else peekingVideoId
-                            },
-                            isScrubActive = scrubVideoId == video.id,
-                            scrubBitmap = scrubBitmap,
-                            scrubLoading = scrubLoading,
-                            scrubFrame = scrubFrame,
-                            onClick = { onOpenPlayer(PlayerLaunchRequest(video.id)) },
-                            onOpenMenu = { menuVideo = video },
-                            onToggleScrub = { startScrub(video) },
-                            onScrubFrameChange = { scrubFrame = it }
-                        )
-                    }
-                }
-            }
-
-            else -> {
-                LazyColumn(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    items(filtered, key = { it.id }) { video ->
-                        CompactVideoRow(
-                            video = video,
-                            coverUrl = activeRoute?.let { client.coverUrl(it.baseUrl, video) },
-                            imageLoader = imageLoader,
-                            isFavorite = prefs.isFavorite(video),
-                            inQueue = playlist.contains(video.id),
-                            resumeSec = resumeMap[video.id] ?: 0.0,
-                            privacyMode = privacyMode,
-                            privacyBlurLevel = privacyBlurLevel,
-                            privacyBlurTitle = privacyBlurTitle,
-                            isPeeking = peekingVideoId == video.id,
-                            onPeekingChange = { active ->
-                                peekingVideoId = if (active) video.id else if (peekingVideoId == video.id) null else peekingVideoId
-                            },
-                            onClick = { onOpenPlayer(PlayerLaunchRequest(video.id)) },
-                            onOpenMenu = { menuVideo = video }
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.VerticalAlignTop,
+                        contentDescription = "返回顶部",
+                        tint = AccentCyan,
+                        modifier = Modifier.size(22.dp)
+                    )
                 }
             }
         }
@@ -715,21 +918,21 @@ fun LibraryScreen(
         ModalBottomSheet(onDismissRequest = { showSourceSheet = false }, containerColor = CardDark) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("按 PC 来源与子目录筛选", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                SheetRow("📁 全部来源 (${videos.size})", selectedSourceId.isBlank()) {
-                    selectedSourceId = ""; selectedFolder = ""; showSourceSheet = false
+                SheetRow("📁 全部来源 (${videos.size})", browseState.selectedSourceId.isBlank()) {
+                    browseState.selectedSourceId = ""; browseState.selectedFolder = ""; showSourceSheet = false
                 }
                 sources.forEach { src ->
-                    SheetRow("📁 ${src.name} (${src.videoCount})", selectedSourceId == src.id) {
-                        selectedSourceId = src.id; selectedFolder = ""; showSourceSheet = false
+                    SheetRow("📁 ${src.name} (${src.videoCount})", browseState.selectedSourceId == src.id) {
+                        browseState.selectedSourceId = src.id; browseState.selectedFolder = ""; showSourceSheet = false
                     }
                 }
                 if (currentSource != null && currentSource.folders.isNotEmpty()) {
                     HorizontalDivider(color = CardBorder)
                     Text("${currentSource.name} · 子目录", color = TextMuted, fontSize = 12.sp)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterPill("全部子目录", selectedFolder.isBlank()) { selectedFolder = ""; showSourceSheet = false }
+                        FilterPill("全部子目录", browseState.selectedFolder.isBlank()) { browseState.selectedFolder = ""; showSourceSheet = false }
                         currentSource.folders.forEach { folder ->
-                            FilterPill(folder, selectedFolder == folder) { selectedFolder = folder; showSourceSheet = false }
+                            FilterPill(folder, browseState.selectedFolder == folder) { browseState.selectedFolder = folder; showSourceSheet = false }
                         }
                     }
                 }
@@ -743,13 +946,13 @@ fun LibraryScreen(
         ModalBottomSheet(onDismissRequest = { showTagSheet = false }, containerColor = CardDark) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("按 PC 标签筛选（只读）", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                SheetRow("全部标签", selectedTagId.isBlank()) { selectedTagId = ""; showTagSheet = false }
+                SheetRow("全部标签", browseState.selectedTagId.isBlank()) { browseState.selectedTagId = ""; showTagSheet = false }
                 if (tags.isEmpty()) {
                     Text("PC 端暂未创建标签", color = TextMuted, fontSize = 13.sp)
                 } else {
                     tags.forEach { tag ->
-                        SheetRow("🏷 ${tag.name} (${tag.count})", selectedTagId == tag.id) {
-                            selectedTagId = tag.id; showTagSheet = false
+                        SheetRow("🏷 ${tag.name} (${tag.count})", browseState.selectedTagId == tag.id) {
+                            browseState.selectedTagId = tag.id; showTagSheet = false
                         }
                     }
                 }
@@ -764,7 +967,7 @@ fun LibraryScreen(
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("排序方式", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 SortOption.entries.forEach { opt ->
-                    SheetRow(opt.label, sortOption == opt) { sortOption = opt; showSortSheet = false }
+                    SheetRow(opt.label, browseState.sortOption == opt) { browseState.sortOption = opt; showSortSheet = false }
                 }
                 Spacer(Modifier.height(20.dp))
             }
