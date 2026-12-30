@@ -1,0 +1,19 @@
+{
+  "testedAt": "2026-10-12T10:29:36.859Z",
+  "schema": 5,
+  "passed": [
+    "The real review shows exact original/target paths; Cancel leaves source bytes, library paths and formal playback unchanged",
+    "An actual Windows handle rename retains ID, classification, progress and chosen cover without affecting the independent player",
+    "Real batch movement requires an explicit unmanaged-target choice, returns individual results, and notification reconciliation does not duplicate moved videos",
+    "The production Electron worker moves a generated video from D: to C: using complete SHA-256 verification before removing its source",
+    "Exclusion leaves originals intact, survives a real source scan, hides the entry, and restores its saved classification through the actual UI",
+    "Electron shell.trashItem really recycles only the generated fixture and preserves an archived, traceable library record",
+    "A currently paused player file cannot be renamed without stop consent; cancelling that consent leaves playback untouched",
+    "EOF holding is treated as an open file; confirmed stop releases mpv before the original is renamed",
+    "Schema 5 retains per-item operation journals, queue links and recycled records; browser reload displays the saved outcomes"
+  ],
+  "sourceVolume": "15621766",
+  "targetVolume": "4034652696",
+  "generatedFixturesOnly": true,
+  "temporaryCrossTarget": "%TEMP%\\MyPlayer-P5-ui-qxelTv"
+}

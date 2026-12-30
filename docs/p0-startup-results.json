@@ -1,0 +1,15 @@
+{
+  "testedAt": "2026-10-12T10:58:34.018Z",
+  "actualTray": true,
+  "offscreen": false,
+  "softwareRenderingForced": false,
+  "rendererReady": true,
+  "nativeWindow": {
+    "width": 1280,
+    "height": 850,
+    "clientWidth": 1264,
+    "clientHeight": 811,
+    "ontop": false,
+    "visible": true
+  }
+}

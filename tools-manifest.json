@@ -1,0 +1,30 @@
+{
+  "node": {
+    "version": "22.23.3",
+    "folder": "node-v22.23.3-win-x64",
+    "url": "https://nodejs.org/dist/v22.23.3/node-v22.23.3-win-x64.zip",
+    "sha256": "2b0ff57b049cda1bbcea2240eec20467018713c1efe1f7360c2681859b90ed71"
+  },
+  "electron": {
+    "version": "44.7.0",
+    "url": "https://api.github.com/repos/electron/electron/releases/assets/619269304",
+    "mirrorUrl": "https://npmmirror.com/mirrors/electron/44.7.0/electron-v44.7.0-win32-x64.zip",
+    "sha256": "eee30dc8fa1f5ea95490e59f44e46ea68dd24c6e93d22facf70fe5c2d4c2665c",
+    "checksumSource": "GitHub electron/electron release v44.7.0 asset 619269304"
+  },
+  "ffmpeg": {
+    "version": "9.0.2-essentials_build",
+    "folder": "ffmpeg-9.0.2-essentials_build",
+    "url": "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.2-essentials_build.7z",
+    "sha256": "4705843ccaaf54257c16ad90f3e952ece33c17df964ecf7bfdbb0f49c7171077",
+    "checksumSource": "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.2-essentials_build.7z.sha256",
+    "source": "Gyan Windows GPLv3 build linked by https://ffmpeg.org/download.html"
+  },
+  "mpv": {
+    "version": "2026-10-11-88eb9f2e73",
+    "url": "https://github.com/zhongfly/mpv-winbuild/releases/download/2026-10-11-88eb9f2e73/mpv-x86_64-20261011-git-88eb9f2e73.7z",
+    "assetApiUrl": "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/assets/631071052",
+    "sha256": "769a9bb120b35aad20c25ae502c44ed8f59b4e607fcbc7f6cdde61f98dceabaf",
+    "source": "Windows third-party build linked by https://mpv.io/installation/"
+  }
+}

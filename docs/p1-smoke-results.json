@@ -1,0 +1,31 @@
+{
+  "testedAt": "2026-10-12T10:24:26.267Z",
+  "node": "24.21.0",
+  "electron": "44.7.0",
+  "mode": "Real Electron + SQLite worker + ffprobe/FFmpeg + real mpv null outputs, synthetic AVI only",
+  "passed": [
+    "Real isolated Electron renderer loads the SQLite-backed library",
+    "Multiple recursive sources import without launching playback",
+    "Real ffprobe and FFmpeg create landscape/portrait covers; damaged media reports a separate error",
+    "Generated covers are rendered through the restricted cache-ID protocol",
+    "The browser control panel expands independently of the playback window",
+    "Source and nested-directory navigation filter the real library",
+    "Natural filename sorting operates in the real renderer",
+    "The cover protocol rejects unknown cache IDs",
+    "Browsing another video leaves the independent real mpv playback unchanged",
+    "A 304-record library supports real search with a bounded initial card grid",
+    "Reloading browsing restores the search and sorting view without changing the library",
+    "Repeated scans preserve IDs and content revisions without duplicate imports",
+    "Scanning and cover generation leave original fixture bytes unchanged"
+  ],
+  "measurements": {
+    "scan300Ms": 863,
+    "search300Ms": 93
+  },
+  "manualRemaining": [
+    "Physical removable disk disconnect/reconnect",
+    "Other filesystems and drive-letter changes",
+    "Real-world codecs, HDR and audio",
+    "Physical tray interaction and DPI/multiple displays"
+  ]
+}

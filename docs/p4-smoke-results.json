@@ -1,0 +1,28 @@
+{
+  "testedAt": "2026-10-12T10:25:10.222Z",
+  "mode": "Real Electron renderer, Windows recursive notifications, native volume probing and independent mpv IPC with null formal outputs",
+  "passed": [
+    "The migrated real library imports generated fixtures without starting formal playback",
+    "Real multi-select actions persist favorites, candidates and tags without changing formal playback or the queue",
+    "Favorites and candidates are separate browse scopes; tag/search filters compose and scope changes clear hidden multi-selection",
+    "An identical separately imported copy stays a distinct unclassified video and cannot silently replace an accessible original",
+    "Actual recursive Windows notifications import an externally added video after stable-write checks while background covers defer the formal playback device",
+    "An external same-volume rename retains the video ID, classification, resume position, chosen cover and queue references",
+    "Moving outside the managed source marks only the missing file while retaining its organization and queue entry",
+    "The real relocation review cancels without mutation, then confirms a missing file at an explicit new path without scanning its parent",
+    "An inaccessible source preserves classifications and protected/cached previews without inferring whole-source deletion",
+    "Source association updates its root and relative file positions while preserving reliable covers, progress, added dates and IDs",
+    "Browsing, tagging, favoriting, candidate edits and relocation leave original generated video bytes unchanged",
+    "External content changes invalidate old previews and resume points while retaining classification, history and protected cover data",
+    "Browser reload restores saved organization and monitoring preferences without changing the owned formal player session",
+    "Schema 4 stores organization, source relocation and existing formal session history together in the real SQLite library"
+  ],
+  "stillManual": [
+    "Physical removable-drive unplug/replug and letter reassignment",
+    "Reformatted disks and alternate mount points",
+    "Notification-buffer overflow",
+    "Physical Ctrl/Shift/checkbox interaction",
+    "Large real libraries and disk contention",
+    "Multi-monitor/DPI"
+  ]
+}

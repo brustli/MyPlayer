@@ -1,0 +1,101 @@
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import type { BrowserWindow } from 'electron';
+import type { Library } from './library';
+import type { Player } from './player';
+import { makeSample } from './sample-video';
+
+async function wait(check: () => boolean | Promise<boolean>, label: string, timeout = 30000): Promise<void> {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) { if (await check()) return; await new Promise(resolve => setTimeout(resolve,70)); }
+  throw new Error(`P1 smoke timeout: ${label}`);
+}
+export async function runLibrarySmoke(context: { root: string; dataDir: string; library: Library; player: Player; browser: () => BrowserWindow }): Promise<void> {
+  const { root,dataDir,library,player,browser } = context;
+  const passed: string[] = [], measurements: Record<string,number> = {};
+  const pass = (label: string) => { passed.push(label); console.log(`[PASS] ${label}`); };
+  const pictures = path.join(root,'docs/screenshots'); await fs.mkdir(pictures,{ recursive: true });
+  await wait(() => browser().webContents.executeJavaScript('Boolean(document.querySelector("h1"))'),'renderer');
+  assert.equal(await browser().webContents.executeJavaScript('document.querySelector("h1").textContent'),'视频库');
+  pass('Real isolated Electron renderer loads the SQLite-backed library');
+  // Fixture sources sit beside, never inside, the application data/cache directory.
+  const fixtureRoot = path.join(root,'.p1-smoke',`fixtures-${Date.now()}`);
+  const firstSource = path.join(fixtureRoot,'本地收藏'), secondSource = path.join(fixtureRoot,'第二来源');
+  await fs.mkdir(path.join(firstSource,'旅行','海边'),{ recursive: true }); await fs.mkdir(secondSource,{ recursive: true });
+  const horizontal = path.join(firstSource,'旅行','海边','海边日落 01.avi');
+  const vertical = path.join(firstSource,'竖屏片段 02.avi');
+  const duplicate = path.join(secondSource,'海边日落 副本.avi');
+  const damaged = path.join(secondSource,'损坏样本.mkv');
+  await makeSample(horizontal,160,90,3); await makeSample(vertical,90,160,3); await fs.copyFile(horizontal,duplicate); await fs.writeFile(damaged,'not a video');
+  const digest = async (file: string) => createHash('sha256').update(await fs.readFile(file)).digest('hex');
+  const originalHashes = await Promise.all([digest(horizontal),digest(vertical),digest(duplicate),digest(damaged)]);
+  const sourceA = await library.addSource(firstSource), sourceB = await library.addSource(secondSource);
+  await wait(() => library.state.sources.length === 2 && library.state.sources.every(source => source.scanStatus === 'completed'),'two sources');
+  assert.equal(library.files.length,4); assert.equal(player.pid,undefined);
+  pass('Multiple recursive sources import without launching playback');
+  await wait(() => library.files.filter(file => file.mediaStatus === 'ready').length === 3 && library.files.find(file => file.path === damaged)?.mediaStatus === 'error','real ffprobe and JPEG covers',60000);
+  const h = library.files.find(file => file.path === horizontal)!, v = library.files.find(file => file.path === vertical)!;
+  assert.ok(h.duration > 2 && h.coverUrl); assert.equal(v.width,90); assert.equal(v.height,160);
+  assert.notEqual(library.files.find(file => file.path === duplicate)!.id,h.id);
+  pass('Real ffprobe and FFmpeg create landscape/portrait covers; damaged media reports a separate error');
+  await wait(() => browser().webContents.executeJavaScript('document.querySelectorAll(".poster img").length === 3 && [...document.querySelectorAll(".poster img")].every(img=>img.complete && img.naturalWidth===960 && img.naturalHeight===540)'),'restricted cover protocol');
+  pass('Generated covers are rendered through the restricted cache-ID protocol');
+  await fs.writeFile(path.join(pictures,'p1-library.png'),(await browser().webContents.capturePage()).toPNG());
+  assert.equal(await browser().webContents.executeJavaScript('Boolean(document.querySelector(".player-panel"))'),false);
+  await browser().webContents.executeJavaScript('[...document.querySelectorAll(".top-actions button")].find(button=>button.textContent.includes("播放控制")).click()');
+  await wait(() => browser().webContents.executeJavaScript('Boolean(document.querySelector(".player-panel"))'),'controls expand');
+  await fs.writeFile(path.join(pictures,'p1-controls.png'),(await browser().webContents.capturePage()).toPNG());
+  await browser().webContents.executeJavaScript('[...document.querySelectorAll(".top-actions button")].find(button=>button.textContent.includes("播放控制")).click()');
+  pass('The browser control panel expands independently of the playback window');
+  await browser().webContents.executeJavaScript('[...document.querySelectorAll(".nav-source")].find(button=>button.textContent.includes("本地收藏")).click()');
+  await wait(() => browser().webContents.executeJavaScript('document.querySelectorAll(".card").length===2'),'source filter');
+  await browser().webContents.executeJavaScript('[...document.querySelectorAll(".nav-folder")].find(button=>button.textContent.includes("海边")).click()');
+  await wait(() => browser().webContents.executeJavaScript('document.querySelectorAll(".card").length===1'),'nested directory filter');
+  await browser().webContents.executeJavaScript('document.querySelector(".nav-entry").click()');
+  await wait(() => browser().webContents.executeJavaScript('document.querySelectorAll(".card").length===4'),'reset source filter');
+  pass('Source and nested-directory navigation filter the real library');
+  await browser().webContents.executeJavaScript(`(()=>{const select=document.querySelector('[aria-label="视频排序"]');select.value='name';select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await wait(() => browser().webContents.executeJavaScript(`document.querySelector('[aria-label="视频排序"]').value==='name'`),'name sort');
+  const sortedNames = await browser().webContents.executeJavaScript('[...document.querySelectorAll(".card h3")].map(item=>item.textContent)');
+  assert.deepEqual(sortedNames,[...sortedNames].sort(new Intl.Collator('zh-CN',{numeric:true,sensitivity:'base'}).compare));
+  pass('Natural filename sorting operates in the real renderer');
+  const invalidCover = await browser().webContents.executeJavaScript(`new Promise(resolve=>{const image=new Image();image.onload=()=>resolve(false);image.onerror=()=>resolve(true);image.src='myplayer://cover/not-a-real-record/1';})`);
+  assert.equal(invalidCover,true);
+  pass('The cover protocol rejects unknown cache IDs');
+  await player.play(await library.verify(h.id),'start'); const pid = player.pid;
+  await wait(() => player.state.position > 0.25,'real mpv playback');
+  await browser().webContents.executeJavaScript(`document.querySelector('[data-file-id="${v.id}"]').click()`);
+  assert.equal(player.state.fileId,h.id); assert.equal(player.pid,pid);
+  pass('Browsing another video leaves the independent real mpv playback unchanged');
+  await player.shutdown(); await library.pauseMedia(true);
+  const bulk = path.join(firstSource,'批量测试'); await fs.mkdir(bulk,{ recursive: true });
+  const bulkSeed = path.join(fixtureRoot,'bulk-seed.avi'); await makeSample(bulkSeed,32,18,1);
+  for (let i=0;i<300;i++) await fs.copyFile(bulkSeed,path.join(bulk,`片段 ${String(i).padStart(3,'0')}.avi`));
+  const started = Date.now(); await library.refresh(sourceA);
+  await wait(() => library.state.sources.find(source => source.id === sourceA)?.scanStatus === 'completed' && library.files.length === 304,'hundreds of records',60000);
+  measurements.scan300Ms = Date.now() - started;
+  await wait(() => browser().webContents.executeJavaScript('document.querySelectorAll(".card").length === 120'),'bounded grid');
+  const renderStarted = Date.now();
+  await browser().webContents.executeJavaScript(`(()=>{const search=document.querySelector('.search input');const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;setter.call(search,'片段 299');search.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  await wait(() => browser().webContents.executeJavaScript('document.querySelectorAll(".card").length===1 && document.querySelector(".card h3").textContent.includes("299")'),'search');
+  measurements.search300Ms = Date.now() - renderStarted;
+  pass('A 304-record library supports real search with a bounded initial card grid');
+  await wait(() => browser().webContents.executeJavaScript('JSON.parse(localStorage.getItem("myplayer-library-view")).query==="片段 299"'),'saved view');
+  await new Promise<void>(resolve => { browser().webContents.once('did-finish-load',() => resolve()); browser().webContents.reloadIgnoringCache(); });
+  await wait(() => browser().webContents.executeJavaScript('Boolean(document.querySelector(".search input")) && document.querySelector(".search input").value==="片段 299" && document.querySelectorAll(".card").length===1'),'restored view');
+  pass('Reloading browsing restores the search and sorting view without changing the library');
+  await browser().webContents.executeJavaScript(`(()=>{const search=document.querySelector('.search input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(search,'');search.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  const before = new Map(library.files.map(file => [file.id,file.revision]));
+  await library.refresh(sourceA); await library.refresh(sourceB);
+  await wait(() => library.state.sources.every(source => source.scanStatus === 'completed'),'repeat scan');
+  assert.equal(library.files.length,304); assert.deepEqual(new Map(library.files.map(file => [file.id,file.revision])),before);
+  pass('Repeated scans preserve IDs and content revisions without duplicate imports');
+  assert.deepEqual(await Promise.all([digest(horizontal),digest(vertical),digest(duplicate),digest(damaged)]),originalHashes);
+  pass('Scanning and cover generation leave original fixture bytes unchanged');
+  await library.flush();
+  await fs.writeFile(path.join(root,'docs/p1-smoke-results.json'),JSON.stringify({ testedAt: new Date().toISOString(),node: process.versions.node,electron: process.versions.electron,
+    mode: 'Real Electron + SQLite worker + ffprobe/FFmpeg + real mpv null outputs, synthetic AVI only',passed,measurements,
+    manualRemaining: ['Physical removable disk disconnect/reconnect','Other filesystems and drive-letter changes','Real-world codecs, HDR and audio','Physical tray interaction and DPI/multiple displays'] },null,2));
+}

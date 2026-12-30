@@ -1,0 +1,29 @@
+{
+  "testedAt": "2026-10-12T10:24:34.048Z",
+  "mode": "Electron renderer + real mpv IPC, synthetic AVI, null video/audio outputs",
+  "passed": [
+    "Opening the restored browser and importing fixtures does not start mpv",
+    "Real card actions append duplicate entries and set next without starting playback",
+    "Arrow and HTML drag events reorder the persisted queue in the actual renderer",
+    "Explicit next starts at zero and commits the queue cursor only after successful loading",
+    "EOF holds the same mpv/file, marks only the played entry and never auto-advances",
+    "Rewinding after EOF opens a new history session and preserves the completed session and next pointer",
+    "Removing the currently playing entry leaves its independent playback and historical association intact",
+    "Browser close/reopen retains the same mpv, current session and queue",
+    "Outside playback preserves the queue; explicit stop saves unfinished progress for resume",
+    "An inaccessible next file creates a separate unavailable attempt without stopping current playback or advancing the queue",
+    "Decode failure records an error and keeps the failed candidate; the next valid explicit request recovers in the same mpv",
+    "Rapid mixed queue/outside requests obey one latest-intent gate",
+    "Queue and classified session history render through the sandboxed preload API",
+    "Closing mpv records closed without consuming the queue; explicit playback starts a new owned process",
+    "Clearing the queue does not stop playback; explicit application shutdown records exit and closes its owned mpv",
+    "A fresh SQLite worker restores queue identities, order, next pointer and final session outcomes",
+    "All synthetic original video bytes remain unchanged"
+  ],
+  "stillManual": [
+    "Physical drag gesture",
+    "Physical removable-disk unplug/reconnect",
+    "Real-world codec/audio playback",
+    "Multi-monitor/DPI"
+  ]
+}

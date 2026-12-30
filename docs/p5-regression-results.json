@@ -1,0 +1,34 @@
+{
+  "testedAt": "2026-10-12T10:25:36.762Z",
+  "generatedFixturesOnly": true,
+  "results": [
+    {
+      "flag": "--smoke-test",
+      "passed": 12
+    },
+    {
+      "flag": "--p1-smoke",
+      "passed": 13
+    },
+    {
+      "flag": "--p2-smoke",
+      "passed": 17
+    },
+    {
+      "flag": "--p3-smoke",
+      "passed": 14
+    },
+    {
+      "flag": "--p4-smoke",
+      "passed": 14
+    },
+    {
+      "flag": "--p5-smoke",
+      "passed": 9
+    },
+    {
+      "flag": "--startup-smoke",
+      "passed": 1
+    }
+  ]
+}

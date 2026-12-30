@@ -1,0 +1,27 @@
+{
+  "testedAt": "2026-10-12T10:24:20.621Z",
+  "mode": "Electron + real mpv IPC, synthetic AVI, null video/audio outputs",
+  "node": "24.21.0",
+  "electron": "44.7.0",
+  "mpvBuild": "2026-10-11-88eb9f2e73",
+  "passed": [
+    "Isolated renderer loads the real preload API",
+    "Real mpv opens Chinese/spaced filenames from the beginning",
+    "Closing the browser keeps the same mpv process playing",
+    "A second launch reconnects to the original controller and reopens browsing",
+    "Switching landscape/portrait files reuses mpv and preserves ontop selection",
+    "Rapid switching applies only the latest valid request",
+    "Explicit resume restores progress; ordinary play starts at zero",
+    "Selecting a different card leaves current playback unchanged",
+    "EOF is reported while the same player stays open without advancing",
+    "The next explicit play starts normally after EOF hold",
+    "A damaged file reports failure and a subsequent valid play recovers",
+    "App shutdown closes its own mpv and preserves an unrelated mpv instance"
+  ],
+  "stillManual": [
+    "Actual mpv window size and focus",
+    "System tray interaction",
+    "Real-world codecs and audio",
+    "DPI/multiple monitors"
+  ]
+}

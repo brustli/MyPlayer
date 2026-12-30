@@ -1,0 +1,17 @@
+{
+  "testedAt": "2026-10-12T11:00:54.7548634Z",
+  "normalMode": true,
+  "processId": 30348,
+  "window": {
+    "Handle": 69276480,
+    "ProcessId": 30348,
+    "Title": "MyPlayer",
+    "Visible": true,
+    "Width": 1280,
+    "Height": 850
+  },
+  "userDataCreated": true,
+  "initialWindowRestoredBySecondLaunch": true,
+  "firstLaunchFixVerifiedInIsolatedHiddenStartup": true,
+  "leftRunning": true
+}

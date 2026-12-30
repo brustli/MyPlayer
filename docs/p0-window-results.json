@@ -1,0 +1,28 @@
+{
+  "testedAt": "2026-10-12T10:49:50.744Z",
+  "os": "10.0.26100",
+  "before": {
+    "width": 976,
+    "height": 579,
+    "clientWidth": 960,
+    "clientHeight": 540,
+    "ontop": true,
+    "visible": true
+  },
+  "after": {
+    "width": 976,
+    "height": 579,
+    "clientWidth": 960,
+    "clientHeight": 540,
+    "ontop": false,
+    "visible": true
+  },
+  "passed": [
+    "A real standalone mpv window opens and is initially on top",
+    "Landscape to portrait keeps the same native window size and cancelled ontop",
+    "The owned-window adapter restores a minimized playback window",
+    "Actual portrait video renders with aspect preservation; screenshot exported",
+    "The native window remains visible after EOF",
+    "Explicit playback after EOF starts in the same native window"
+  ]
+}

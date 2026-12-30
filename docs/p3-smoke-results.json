@@ -1,0 +1,33 @@
+{
+  "testedAt": "2026-10-12T10:24:41.862Z",
+  "mode": "Real Electron VP9 decode and ffprobe/FFmpeg + independent real mpv IPC (formal video/audio null outputs)",
+  "passed": [
+    "Real cover extraction skips an initial almost-black candidate while import never starts formal playback",
+    "Ordinary pointer inspection reads cached metadata and never starts extraction or dynamic playback",
+    "Explicit still generation renders real 640×360 portrait frames while the formal player and queue stay unchanged",
+    "Horizontal pointer movement selects discrete cached frames and shows their actual decoded sampling timestamp",
+    "Selecting a sampled frame saves its protected cover and timestamp without modifying formal playback",
+    "The real Electron video element decodes the silent VP9 WebM through the restricted, byte-range cache protocol",
+    "Dynamic preview coexists with the same formal mpv session without changing its load, pause controls or queue",
+    "Switching inspection removes the previous preview, and leaving the card stops the single dynamic video",
+    "An inaccessible source retains cached stills and clips; an uncached segment reports failure without affecting formal playback",
+    "Damaged-media preview failure is local to the card, leaves formal playback available and does not retry on hover",
+    "Actual cache settings display usage and persist separate image and clip budgets",
+    "Full generated-cache cleanup preserves protected covers, queue, history and resume positions and pauses bulk cover generation",
+    "Browser reload retains the chosen cover, saved budgets and original formal player session",
+    "All preview, cover selection and cleanup operations leave generated original video bytes unchanged"
+  ],
+  "measurements": {
+    "coldStillsMs": 646,
+    "coldClipMs": 568,
+    "hotOfflineClipMs": 144
+  },
+  "softwareRenderingForced": true,
+  "stillManual": [
+    "Physical pointer interaction",
+    "Real codecs, audio, HDR and non-square pixels",
+    "Removable-drive unplug/reconnect",
+    "Playback contention on actual disks",
+    "Multi-monitor/DPI"
+  ]
+}

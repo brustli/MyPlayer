@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.tools/
+.p0-data/
+.p0-smoke/
+.p1-smoke/
+.p2-smoke/
+.p3-smoke/
+.p4-smoke/
+.p5-smoke/
+*.log

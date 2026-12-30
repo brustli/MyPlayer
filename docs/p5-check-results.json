@@ -1,0 +1,9 @@
+{
+  "testedAt": "2026-10-12T10:29:07.926Z",
+  "buildPassed": true,
+  "tests": 67,
+  "pass": 67,
+  "fail": 0,
+  "skipped": 0,
+  "generatedFixturesOnly": true
+}
