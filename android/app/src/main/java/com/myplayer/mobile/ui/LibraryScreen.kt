@@ -884,32 +884,13 @@ fun LibraryScreen(
                 activeRoute != null &&
                 filtered.isNotEmpty()
 
-            AnimatedVisibility(
+            BackToTopButton(
                 visible = backToTopVisible,
-                enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.85f),
-                exit = fadeOut(tween(220)) + scaleOut(tween(220), targetScale = 0.85f),
+                onClick = { scrollToTopSmoothly() },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 16.dp, bottom = 20.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(46.dp)
-                        .shadow(8.dp, CircleShape)
-                        .clip(CircleShape)
-                        .background(CardDark.copy(alpha = 0.90f))
-                        .border(1.dp, AccentCyan.copy(alpha = 0.50f), CircleShape)
-                        .clickable { scrollToTopSmoothly() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.VerticalAlignTop,
-                        contentDescription = "返回顶部",
-                        tint = AccentCyan,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
+            )
         }
     }
 
@@ -1737,6 +1718,38 @@ private fun SpriteScrubOverlay(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun BackToTopButton(
+    visible: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.85f),
+        exit = fadeOut(tween(220)) + scaleOut(tween(220), targetScale = 0.85f),
+        modifier = modifier
+    ) {
+        Box(
+            modifier = Modifier
+                .size(46.dp)
+                .shadow(8.dp, CircleShape)
+                .clip(CircleShape)
+                .background(CardDark.copy(alpha = 0.90f))
+                .border(1.dp, AccentCyan.copy(alpha = 0.50f), CircleShape)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.VerticalAlignTop,
+                contentDescription = "返回顶部",
+                tint = AccentCyan,
+                modifier = Modifier.size(22.dp)
+            )
         }
     }
 }
