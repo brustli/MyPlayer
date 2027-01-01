@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"net/url"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	_ "modernc.org/sqlite"
 )
@@ -23,10 +25,22 @@ var (
 	previewFileRe   = regexp.MustCompile(`^[a-zA-Z0-9-]{1,100}\.(jpg|webm)$`)
 )
 
-// Reader provides 100% read-only access to MyPlayer's SQLite WAL database and cover caches.
+// Reader provides 100% read-only access to MyPlayer's SQLite WAL database and cover caches,
+// plus an optional read-only disk discovery overlay for newly added unindexed files.
 type Reader struct {
 	db      *sql.DB
 	dataDir string
+
+	refreshMu   sync.Mutex
+	overlayMu   sync.RWMutex
+	ffmpegPath  string
+	ffprobePath string
+	logger      *log.Logger
+	overlayList []VideoFile
+	overlayByID map[string]VideoFile
+
+	coverMu      sync.Mutex
+	coverPending map[string]*coverInflight
 }
 
 type Tag struct {
@@ -132,7 +146,12 @@ func Open(dataDir string) (*Reader, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("unexpected library.sqlite user_version=%d", version)
 	}
-	return &Reader{db: db, dataDir: dataDir}, nil
+	return &Reader{
+		db:           db,
+		dataDir:      dataDir,
+		overlayByID:  map[string]VideoFile{},
+		coverPending: map[string]*coverInflight{},
+	}, nil
 }
 
 func (r *Reader) Close() error {
@@ -153,6 +172,7 @@ func (r *Reader) Summary(ctx context.Context) (Summary, error) {
 	if err := r.db.QueryRowContext(ctx, `SELECT count(*) FROM tags`).Scan(&s.TagCount); err != nil {
 		return s, err
 	}
+	s.VideoCount += len(r.activeOverlay(ctx))
 	return s, nil
 }
 
@@ -219,6 +239,26 @@ func (r *Reader) Sources(ctx context.Context) ([]Source, error) {
 		sort.Strings(list)
 		sources[idx].Folders = list
 	}
+
+	// Merge live disk-discovered overlay video counts & folders into their registered sources.
+	for _, vf := range r.activeOverlay(ctx) {
+		idx, ok := sourceIdx[vf.SourceID]
+		if !ok {
+			continue
+		}
+		sources[idx].VideoCount++
+		if vf.Folder != "" {
+			if folderSets[vf.SourceID] == nil {
+				folderSets[vf.SourceID] = map[string]struct{}{}
+			}
+			if _, exists := folderSets[vf.SourceID][vf.Folder]; !exists {
+				folderSets[vf.SourceID][vf.Folder] = struct{}{}
+				sources[idx].Folders = append(sources[idx].Folders, vf.Folder)
+				sort.Strings(sources[idx].Folders)
+			}
+		}
+	}
+
 	if sources == nil {
 		sources = []Source{}
 	}
@@ -285,6 +325,7 @@ func (r *Reader) ListVideos(ctx context.Context, f ListFilter) (ListResult, erro
 	}
 
 	whereClause := "WHERE " + strings.Join(where, " AND ")
+	matchingOverlay := filterOverlayVideos(r.activeOverlay(ctx), f)
 
 	var total int
 	countSQL := `SELECT count(*) FROM videos v LEFT JOIN video_organization o ON o.video_id = v.id ` + whereClause
@@ -326,10 +367,16 @@ func (r *Reader) ListVideos(ctx context.Context, f ListFilter) (ListResult, erro
 		LEFT JOIN cover_choices c ON c.video_id = v.id AND c.revision = v.revision
 		LEFT JOIN preview_assets u ON u.id = c.asset_id AND u.available = 1
 		` + whereClause + `
-		ORDER BY ` + orderBy + `
-		LIMIT ? OFFSET ?`
+		ORDER BY ` + orderBy
 
-	queryArgs := append(append([]any{}, args...), f.Limit, f.Offset)
+	var queryArgs []any
+	if len(matchingOverlay) == 0 {
+		querySQL += ` LIMIT ? OFFSET ?`
+		queryArgs = append(append([]any{}, args...), f.Limit, f.Offset)
+	} else {
+		queryArgs = append([]any{}, args...)
+	}
+
 	rows, err := r.db.QueryContext(ctx, querySQL, queryArgs...)
 	if err != nil {
 		return ListResult{}, err
@@ -375,6 +422,27 @@ func (r *Reader) ListVideos(ctx context.Context, f ListFilter) (ListResult, erro
 		return ListResult{}, err
 	}
 
+	if len(matchingOverlay) > 0 {
+		items = append(items, matchingOverlay...)
+		sortVideosInPlace(items, f.Sort, f.Order)
+		total = len(items)
+		if f.Offset >= total {
+			items = []Video{}
+		} else {
+			end := f.Offset + f.Limit
+			if end > total {
+				end = total
+			}
+			items = items[f.Offset:end]
+		}
+		videoIDs = videoIDs[:0]
+		for _, it := range items {
+			if !strings.HasPrefix(it.ID, "fs-") {
+				videoIDs = append(videoIDs, it.ID)
+			}
+		}
+	}
+
 	if len(videoIDs) > 0 {
 		tagMap, err := r.loadTagsForVideos(ctx, videoIDs)
 		if err == nil {
@@ -396,6 +464,12 @@ func (r *Reader) ListVideos(ctx context.Context, f ListFilter) (ListResult, erro
 
 func (r *Reader) GetVideoFile(ctx context.Context, id string) (*VideoFile, error) {
 	if strings.TrimSpace(id) == "" || len(id) > 100 {
+		return nil, ErrNotFound
+	}
+	if strings.HasPrefix(id, "fs-") {
+		if vf, ok := r.lookupOverlayByID(ctx, id); ok {
+			return vf, nil
+		}
 		return nil, ErrNotFound
 	}
 	var (
@@ -455,6 +529,13 @@ func (r *Reader) GetVideoFile(ctx context.Context, id string) (*VideoFile, error
 func (r *Reader) ResolveCoverPath(ctx context.Context, videoID string) (string, string, error) {
 	if strings.TrimSpace(videoID) == "" || len(videoID) > 100 {
 		return "", "", ErrNotFound
+	}
+	if strings.HasPrefix(videoID, "fs-") {
+		vf, ok := r.lookupOverlayByID(ctx, videoID)
+		if !ok {
+			return "", "", ErrNotFound
+		}
+		return r.ensureOverlayCover(ctx, *vf)
 	}
 	var (
 		revision        int
@@ -557,32 +638,45 @@ func (r *Reader) loadTagsForVideos(ctx context.Context, ids []string) (map[strin
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	placeholders := make([]string, len(ids))
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		placeholders[i] = "?"
-		args[i] = id
-	}
-	q := `SELECT vt.video_id, t.id, t.name
-	      FROM video_tags vt
-	      JOIN tags t ON t.id = vt.tag_id
-	      WHERE vt.video_id IN (` + strings.Join(placeholders, ",") + `)
-	      ORDER BY t.name COLLATE NOCASE`
-	rows, err := r.db.QueryContext(ctx, q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	out := map[string][]Tag{}
-	for rows.Next() {
-		var vid string
-		var t Tag
-		if err := rows.Scan(&vid, &t.ID, &t.Name); err != nil {
+	const batchSize = 400
+	for start := 0; start < len(ids); start += batchSize {
+		end := start + batchSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[start:end]
+		placeholders := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			placeholders[i] = "?"
+			args[i] = id
+		}
+		q := `SELECT vt.video_id, t.id, t.name
+		      FROM video_tags vt
+		      JOIN tags t ON t.id = vt.tag_id
+		      WHERE vt.video_id IN (` + strings.Join(placeholders, ",") + `)
+		      ORDER BY t.name COLLATE NOCASE`
+		rows, err := r.db.QueryContext(ctx, q, args...)
+		if err != nil {
 			return nil, err
 		}
-		out[vid] = append(out[vid], t)
+		for rows.Next() {
+			var vid string
+			var t Tag
+			if err := rows.Scan(&vid, &t.ID, &t.Name); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			out[vid] = append(out[vid], t)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func effectiveAvailability(avail, sourceStatus string) string {

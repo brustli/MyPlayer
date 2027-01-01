@@ -22,7 +22,7 @@ import (
 	"myplayer-server/internal/transcode"
 )
 
-const Version = "0.1.1-m1"
+const Version = "0.1.2-m1"
 
 type Server struct {
 	cfg       *config.Config
@@ -59,6 +59,7 @@ func (s *Server) routes() {
 
 	// Authenticated REST & Media APIs.
 	s.mux.HandleFunc("/api/health", s.requireAuth(s.handleHealth))
+	s.mux.HandleFunc("/api/library/refresh", s.requireAuth(s.handleLibraryRefresh))
 	s.mux.HandleFunc("/api/sources", s.requireAuth(s.handleSources))
 	s.mux.HandleFunc("/api/tags", s.requireAuth(s.handleTags))
 	s.mux.HandleFunc("/api/videos", s.requireAuth(s.handleVideos))
@@ -127,6 +128,19 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"tailscaleEndpoints": ts,
 		"serverTime":         time.Now().UTC().Format(time.RFC3339),
 	})
+}
+
+func (s *Server) handleLibraryRefresh(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	res, err := s.lib.RefreshDisk(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {

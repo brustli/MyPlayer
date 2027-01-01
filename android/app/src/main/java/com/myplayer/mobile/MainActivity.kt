@@ -117,6 +117,7 @@ private fun MyPlayerApp(
     }
     var activeRoute by remember { mutableStateOf<ActiveRoute?>(null) }
     var probing by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var sources by remember { mutableStateOf<List<SourceItem>>(emptyList()) }
     var tags by remember { mutableStateOf<List<TagItem>>(emptyList()) }
@@ -150,34 +151,61 @@ private fun MyPlayerApp(
         prefs.savePlaylist(cleaned)
     }
 
-    fun refreshRouteAndLibrary(silent: Boolean = false) {
+    fun refreshRouteAndLibrary(
+        silent: Boolean = false,
+        triggerDiskScan: Boolean = false,
+        userInitiated: Boolean = false
+    ) {
         if (!prefs.hasConnectionConfig()) {
             screen = AppScreen.PAIR
             return
         }
+        if (refreshing && userInitiated) return
         scope.launch {
-            probing = true
-            if (!silent) loadError = null
+            probing = !userInitiated || activeRoute == null
+            if (userInitiated) refreshing = true
+            if (!silent && !userInitiated) loadError = null
+            val prevCount = videos.size
             val res = client.probeBestRoute()
             res.onSuccess { route ->
                 activeRoute = route
                 probing = false
                 runCatching {
+                    val scanRes = if (triggerDiskScan) {
+                        runCatching { client.refreshLibrary(route.baseUrl) }.getOrNull()
+                    } else null
                     val s = client.listSources(route.baseUrl)
                     val t = client.listTags(route.baseUrl)
-                    val page = client.listVideos(route.baseUrl, limit = 500)
+                    val allVideos = client.listAllVideos(route.baseUrl)
                     sources = s
                     tags = t
-                    videos = page.items
+                    videos = allVideos
                     loadError = null
+                    if (userInitiated) {
+                        val diff = allVideos.size - prevCount
+                        val msg = when {
+                            diff > 0 -> "已刷新 · 新增 $diff 部视频（共 ${allVideos.size} 部）"
+                            diff < 0 -> "已刷新 · 视频库已更新（共 ${allVideos.size} 部）"
+                            scanRes != null && scanRes.addedSinceLast > 0 -> "已扫描 · 新增 ${scanRes.addedSinceLast} 部视频（共 ${allVideos.size} 部）"
+                            else -> "已是最新（共 ${allVideos.size} 部）"
+                        }
+                        showMessage(msg)
+                    }
                 }.onFailure { err ->
-                    loadError = err.message ?: "加载视频库失败"
+                    val msg = err.message ?: "加载视频库失败"
+                    if (videos.isEmpty()) loadError = msg
+                    if (userInitiated) showMessage("刷新失败：$msg")
                 }
             }.onFailure { err ->
-                activeRoute = null
                 probing = false
-                loadError = err.message ?: "无法连接到 PC 服务端"
+                val msg = err.message ?: "无法连接到 PC 服务端"
+                if (videos.isEmpty()) {
+                    activeRoute = null
+                    loadError = msg
+                }
+                if (userInitiated) showMessage("连接失败：$msg")
             }
+            refreshing = false
         }
     }
 
@@ -255,6 +283,7 @@ private fun MyPlayerApp(
                     browseState = libraryBrowseState,
                     activeRoute = activeRoute,
                     probing = probing,
+                    refreshing = refreshing,
                     loadError = loadError,
                     sources = sources,
                     tags = tags,
@@ -263,7 +292,7 @@ private fun MyPlayerApp(
                     favRevision = favRevision,
                     resumeRevision = resumeRevision,
                     privacyRevision = privacyRevision,
-                    onRefresh = { refreshRouteAndLibrary() },
+                    onRefresh = { refreshRouteAndLibrary(triggerDiskScan = true, userInitiated = true) },
                     onOpenSettings = { screen = AppScreen.SETTINGS },
                     onOpenPair = { screen = AppScreen.PAIR },
                     onToggleFavorite = { video ->

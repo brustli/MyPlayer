@@ -73,6 +73,15 @@ func main() {
 	}
 	defer lib.Close()
 
+	lib.SetMediaTools(cfg.FFmpegPath, cfg.FFprobePath, logger)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		if _, err := lib.RefreshDisk(ctx); err != nil {
+			logger.Printf("[library] initial disk refresh warning: %v", err)
+		}
+	}()
+
 	tc := transcode.NewManager(
 		cfg.FFmpegPath,
 		cfg.MaxTranscodes,

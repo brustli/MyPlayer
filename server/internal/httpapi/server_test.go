@@ -34,6 +34,7 @@ func setupTestEnv(t *testing.T, withRealVideo bool) (*Server, *config.Config, *t
 	_ = os.MkdirAll(mediaDir, 0o755)
 
 	ffmpegPath := filepath.Clean(filepath.Join("..", "..", "..", ".tools", "ffmpeg", "bin", "ffmpeg.exe"))
+	ffprobePath := filepath.Clean(filepath.Join("..", "..", "..", ".tools", "ffmpeg", "bin", "ffprobe.exe"))
 	hasFFmpeg := false
 	if info, err := os.Stat(ffmpegPath); err == nil && !info.IsDir() {
 		hasFFmpeg = true
@@ -123,6 +124,7 @@ func setupTestEnv(t *testing.T, withRealVideo bool) (*Server, *config.Config, *t
 		AuthToken:        "mp-TEST-TOKEN-12345",
 		DataDir:          dataDir,
 		FFmpegPath:       ffmpegPath,
+		FFprobePath:      ffprobePath,
 		MaxTranscodes:    2,
 		TranscodeIdleSec: 30,
 	}
@@ -130,6 +132,7 @@ func setupTestEnv(t *testing.T, withRealVideo bool) (*Server, *config.Config, *t
 	if err != nil {
 		t.Fatal(err)
 	}
+	lib.SetMediaTools(ffmpegPath, ffprobePath, log.New(io.Discard, "", 0))
 	t.Cleanup(func() { _ = lib.Close() })
 
 	var tc *transcode.Manager
@@ -331,5 +334,119 @@ func TestOnDemandHLSTranscodeAndCleanup(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotModified {
 		t.Fatalf("expected 304 on cached sprite ETag, got %d", rec.Code)
+	}
+}
+
+func TestLiveDiskRefreshDiscoveryCoverStreamAndDedup(t *testing.T) {
+	srv, cfg, tc, ffmpegPath := setupTestEnv(t, true)
+	if tc == nil {
+		t.Skipf("ffmpeg not present at %s", ffmpegPath)
+	}
+	h := srv.Handler()
+
+	// Find the registered source directory on disk via the test temp dir.
+	mediaDir := filepath.Join(filepath.Dir(cfg.DataDir), "media")
+	extraSub := filepath.Join(mediaDir, "newsub")
+	if err := os.MkdirAll(extraSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	newTsPath := filepath.Join(extraSub, "fresh_clip.ts")
+	cmd := exec.Command(ffmpegPath,
+		"-hide_banner", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc=duration=1.5:size=320x180:rate=25",
+		"-f", "lavfi", "-i", "sine=frequency=520:duration=1.5",
+		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+		"-c:a", "aac", "-f", "mpegts", newTsPath,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("generate fresh_clip.ts failed: %v (%s)", err, string(out))
+	}
+
+	// 1. POST /api/library/refresh must discover the 1 unindexed .ts file without writing SQLite.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/library/refresh", nil)
+	req.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/library/refresh failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var refreshRes library.RefreshResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &refreshRes); err != nil {
+		t.Fatal(err)
+	}
+	if refreshRes.DBVideos != 2 || refreshRes.DiskExtraVideos != 1 || refreshRes.TotalVideos != 3 || refreshRes.AddedSinceLast != 1 {
+		t.Fatalf("unexpected refresh summary: %+v", refreshRes)
+	}
+
+	// 2. /api/videos returns 3 total items with fresh_clip.ts sorted first (newest addedAt) & probed duration > 0.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/videos?sort=added&limit=10", nil)
+	req.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/videos failed: %d", rec.Code)
+	}
+	var listRes library.ListResult
+	_ = json.Unmarshal(rec.Body.Bytes(), &listRes)
+	if listRes.Total != 3 || len(listRes.Items) != 3 {
+		t.Fatalf("expected 3 videos after refresh, got total=%d len=%d", listRes.Total, len(listRes.Items))
+	}
+	fresh := listRes.Items[0]
+	if !strings.HasPrefix(fresh.ID, "fs-") || fresh.Name != "fresh_clip.ts" || fresh.Folder != "newsub" || fresh.Duration < 1.0 || fresh.Width != 320 {
+		t.Fatalf("unexpected discovered video metadata: %+v", fresh)
+	}
+
+	// 3. /api/sources reflects updated videoCount=3 and newsub folder.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/sources", nil)
+	req.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"videoCount":3`) || !strings.Contains(rec.Body.String(), `"newsub"`) {
+		t.Fatalf("unexpected /api/sources after refresh: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. On-demand cover & HTTP 206 byte range stream work for the fs- discovered video!
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/videos/"+fresh.ID+"/cover", nil)
+	req.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.Len() < 1000 {
+		t.Fatalf("GET cover for overlay video failed: status=%d bytes=%d", rec.Code, rec.Body.Len())
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/videos/"+fresh.ID+"/stream", nil)
+	req.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
+	req.Header.Set("Range", "bytes=0-187")
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusPartialContent || rec.Body.Len() != 188 {
+		t.Fatalf("GET stream for overlay video failed: status=%d bytes=%d", rec.Code, rec.Body.Len())
+	}
+
+	// 5. Simulate desktop Electron app indexing fresh_clip.ts into SQLite -> live dedup drops fs- duplicate immediately!
+	db, err := sql.Open("sqlite", filepath.Join(cfg.DataDir, "library.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, _ := os.Stat(newTsPath)
+	_, err = db.Exec(`INSERT INTO videos(id,path,path_key,name,source_id,relative_path,added_at,size,modified_ms,duration,width,height,archived)
+		VALUES('v-indexed',?,?,'fresh_clip.ts','src1','newsub/fresh_clip.ts','2027-01-01T00:00:00Z',?,1799000000000,1.5,320,180,0)`,
+		newTsPath, strings.ToLower(newTsPath), info.Size())
+	_ = db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/videos?limit=10", nil)
+	req.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
+	h.ServeHTTP(rec, req)
+	var dedupRes library.ListResult
+	_ = json.Unmarshal(rec.Body.Bytes(), &dedupRes)
+	if dedupRes.Total != 3 {
+		t.Fatalf("expected deduplicated total=3 after desktop indexing, got %d (%+v)", dedupRes.Total, dedupRes.Items)
+	}
+	for _, it := range dedupRes.Items {
+		if strings.HasPrefix(it.ID, "fs-") {
+			t.Fatalf("expected fs- overlay entry to be deduplicated once in SQLite, still saw %+v", it)
+		}
 	}
 }

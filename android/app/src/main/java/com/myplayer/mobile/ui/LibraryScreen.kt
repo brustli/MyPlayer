@@ -68,6 +68,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -209,6 +210,7 @@ fun LibraryScreen(
     browseState: LibraryBrowseState,
     activeRoute: ActiveRoute?,
     probing: Boolean,
+    refreshing: Boolean,
     loadError: String?,
     sources: List<SourceItem>,
     tags: List<TagItem>,
@@ -545,7 +547,7 @@ fun LibraryScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Text("MyPlayer", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Text("MyPlayer", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 val (badgeColor, badgeText) = when {
                     probing -> AccentCyan to "探测中"
                     activeRoute == null -> AccentRed to "离线"
@@ -563,7 +565,7 @@ fun LibraryScreen(
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(badgeColor))
-                    Text(badgeText, color = TextPrimary, fontSize = 12.sp)
+                    Text(badgeText, color = TextPrimary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (privacyMode) {
                     // Subtle indicator jumping to Settings (never 1-tap toggle off to avoid accidental reveal!)
@@ -590,18 +592,29 @@ fun LibraryScreen(
                         .background(ChipBg)
                         .border(1.dp, CardBorder, RoundedCornerShape(8.dp))
                         .clickable { showPlaylistSheet = true }
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                        .padding(horizontal = 7.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "播放列表", tint = TextPrimary, modifier = Modifier.size(16.dp))
                     Text(playlist.size.toString(), color = TextPrimary, fontSize = 12.sp)
                 }
-                IconButton(onClick = { browseState.searchOpen = !browseState.searchOpen }) {
-                    Icon(Icons.Default.Search, contentDescription = "搜索", tint = TextPrimary)
+                IconButton(onClick = onRefresh, enabled = !refreshing, modifier = Modifier.size(38.dp)) {
+                    if (refreshing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(17.dp),
+                            strokeWidth = 2.dp,
+                            color = AccentCyan
+                        )
+                    } else {
+                        Icon(Icons.Default.Refresh, contentDescription = "刷新视频库", tint = TextPrimary, modifier = Modifier.size(21.dp))
+                    }
                 }
-                IconButton(onClick = { stopInlinePlayback(); onOpenSettings() }) {
-                    Icon(Icons.Default.Settings, contentDescription = "设置", tint = TextPrimary)
+                IconButton(onClick = { browseState.searchOpen = !browseState.searchOpen }, modifier = Modifier.size(38.dp)) {
+                    Icon(Icons.Default.Search, contentDescription = "搜索", tint = TextPrimary, modifier = Modifier.size(21.dp))
+                }
+                IconButton(onClick = { stopInlinePlayback(); onOpenSettings() }, modifier = Modifier.size(38.dp)) {
+                    Icon(Icons.Default.Settings, contentDescription = "设置", tint = TextPrimary, modifier = Modifier.size(21.dp))
                 }
             }
         }
@@ -702,8 +715,12 @@ fun LibraryScreen(
             }
         }
 
-        // Main Content Area (+ auto-hiding floating Back-to-Top button)
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        // Main Content Area (Pull-to-Refresh + auto-hiding floating Back-to-Top button)
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = onRefresh,
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        ) {
             when {
                 activeRoute == null && loadError != null -> {
                     Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {

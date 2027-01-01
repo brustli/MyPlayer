@@ -7,6 +7,7 @@ import com.myplayer.mobile.data.ActiveRoute
 import com.myplayer.mobile.data.AppPreferences
 import com.myplayer.mobile.data.HealthInfo
 import com.myplayer.mobile.data.HlsSession
+import com.myplayer.mobile.data.RefreshSummary
 import com.myplayer.mobile.data.RouteKind
 import com.myplayer.mobile.data.SingleProbe
 import com.myplayer.mobile.data.SourceItem
@@ -238,6 +239,49 @@ class MyPlayerClient(
                 items = items
             )
         }
+    }
+
+    /**
+     * Triggers a read-only disk discovery pass on the PC daemon across all registered sources.
+     * Gracefully returns null if connected to an older PC server without this endpoint.
+     */
+    suspend fun refreshLibrary(baseUrl: String): RefreshSummary? = withContext(Dispatchers.IO) {
+        val emptyBody = "".toRequestBody("application/json; charset=utf-8".toMediaType())
+        val req = Request.Builder()
+            .url("${baseUrl.trimEnd('/')}/api/library/refresh")
+            .post(emptyBody)
+            .build()
+        mediaClient.newCall(req).execute().use { resp ->
+            if (resp.code == 404 || resp.code == 405) return@withContext null
+            if (!resp.isSuccessful) throw IOException("PC 刷新扫描失败 HTTP ${resp.code}")
+            val obj = JSONObject(resp.body?.string().orEmpty())
+            RefreshSummary(
+                totalVideos = obj.optInt("totalVideos", 0),
+                dbVideos = obj.optInt("dbVideos", 0),
+                diskExtraVideos = obj.optInt("diskExtraVideos", 0),
+                addedSinceLast = obj.optInt("addedSinceLast", 0),
+                sourcesScanned = obj.optInt("sourcesScanned", 0),
+                elapsedMs = obj.optLong("elapsedMs", 0L)
+            )
+        }
+    }
+
+    /**
+     * Fetches the full video library across pages so libraries exceeding 500 videos are never truncated.
+     */
+    suspend fun listAllVideos(baseUrl: String, pageSize: Int = 500): List<VideoItem> {
+        val all = mutableListOf<VideoItem>()
+        var offset = 0
+        var pages = 0
+        while (pages < 40) {
+            val page = listVideos(baseUrl = baseUrl, offset = offset, limit = pageSize)
+            if (page.items.isEmpty()) break
+            all.addAll(page.items)
+            offset += page.items.size
+            pages++
+            if (all.size >= page.total) break
+        }
+        return all
     }
 
     suspend fun startHls(baseUrl: String, videoId: String, profile: String, startSec: Double): HlsSession =

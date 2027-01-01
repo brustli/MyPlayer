@@ -111,6 +111,15 @@ data class VideoPage(
     val items: List<VideoItem>
 )
 
+data class RefreshSummary(
+    val totalVideos: Int,
+    val dbVideos: Int,
+    val diskExtraVideos: Int,
+    val addedSinceLast: Int,
+    val sourcesScanned: Int,
+    val elapsedMs: Long
+)
+
 data class HealthInfo(
     val version: String,
     val videoCount: Int,
